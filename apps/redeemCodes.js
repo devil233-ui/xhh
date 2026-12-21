@@ -2,7 +2,8 @@
  * 三游戏兑换码：手动兑换 + 自动订阅。
  *
  * 移植自 xhh-TL（cchanlan）的 apps/redeemCodes.js（提交 4ae715d + 23eae30）。
- * 与上游的差异集中在两处，兑换流程与风控细节保持原样：
+ * 网关故障暂停、历史网络状态恢复与 -2016 有限重试适配自兑换2.1.9（42b427d9）。
+ * 保留本地账号、配置、订阅、推送与 Redis 键：
  *   · 账号：消息里直接用 e.user，定时任务用 NoteUser.create(qq)（master 的既有做法，
  *     见 system/sign.js 的 zd_MysSign），不引入 TL 的 userBind/signAccounts。
  *   · 推送：优先用订阅时记录的 bot（Bot[sub.bot]），取不到才退回全局 Bot；TL 直接用 root[sub.bot]。
@@ -253,6 +254,7 @@ export class redeemCodes extends plugin {
     const results = []
     const credCache = new Map()
     for (const account of accounts) {
+      if (!enabled() || (subscription && await redis.hGet(SUBS, subscription.key) !== subscription.raw)) break
       const { uid } = account
       const lockKey = `${SEEN}:lock:${game}:${uid}`
       const token = crypto.randomBytes(16).toString('hex')
@@ -265,7 +267,9 @@ export class redeemCodes extends plugin {
         const pending = []
         for (const code of codes) {
           const stateKey = `${SEEN}:${game}:${uid}:${code}`
-          const state = safeParse(await redis.get(stateKey))
+          const saved = safeParse(await redis.get(stateKey))
+          // 历史纯网络故障不消耗业务次数；已完成或业务失败记录保持原样。
+          const state = saved.retcode === null && !saved.done ? { ...saved, attempts: 0 } : saved
           if (!subscription || (!state.done && (state.attempts || 0) < MAX_ATTEMPTS)) {
             pending.push({ code, stateKey, state })
           }
@@ -291,23 +295,27 @@ export class redeemCodes extends plugin {
           if (!enabled()) break
           if (subscription && await redis.hGet(SUBS, subscription.key) !== subscription.raw) break
 
-          // 冷却跨消息、跨自动/手动共享，不只在单批 sleep
+          // -2016 是业务冷却：同一码等足共享间隔后最多再试一次。
           const nextKey = `${SEEN}:next:${game}:${uid}`
-          const wait = Math.min(COOLDOWN_MS, Math.max(0, Number(await redis.get(nextKey) || 0) - Date.now()))
-          if (wait) await sleep(wait)
-
-          // 等冷却期间可能被别的请求抢了锁，或被取消订阅 / 关掉模块
-          if (await redis.get(lockKey) !== token || !enabled()) break
-          if (subscription && await redis.hGet(SUBS, subscription.key) !== subscription.raw) break
-
           let result
-          try {
-            result = await redeemCode(game, role, cred.ck, code)
-          } catch (err) {
-            logger.warn(`[xhh][兑换码] ${game}/${uid}/${code} 请求失败: ${err.message}`)
-            result = { retcode: null, msg: '兑换失败，请稍后再试' }
+          for (let retry = 0; retry < 2; retry++) {
+            const wait = Math.min(COOLDOWN_MS, Math.max(0, Number(await redis.get(nextKey) || 0) - Date.now()))
+            if (wait) await sleep(wait)
+            // 冷却结束须重新核对锁、模块开关与订阅，不能继续旧任务。
+            if (await redis.get(lockKey) !== token || !enabled()) return results
+            if (subscription && await redis.hGet(SUBS, subscription.key) !== subscription.raw) return results
+            try {
+              result = await redeemCode(game, role, cred.ck, code)
+            } catch (err) {
+              logger.warn(`[xhh][兑换码] ${game}/${uid}/${code} 请求失败: ${err.message}`)
+              const message = err.code === 'REDEEM_GATEWAY' ? err.message : '兑换请求未完成，请稍后再试'
+              results.push(`${uid} · ${code}：${message}；本批兑换已暂停，避免重复请求`)
+              // 全网关故障停止这批所有账号/码，不写入业务失败次数；finally 仍解锁。
+              return results
+            }
+            await redis.set(nextKey, String(Date.now() + COOLDOWN_MS), { EX: NEXT_TTL })
+            if (result.retcode !== -2016) break
           }
-          await redis.set(nextKey, String(Date.now() + COOLDOWN_MS), { EX: NEXT_TTL })
           await redis.set(stateKey, JSON.stringify({
             done: TERMINAL.has(result.retcode),
             attempts: (state.attempts || 0) + 1,

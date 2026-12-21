@@ -44,6 +44,13 @@ const WARP_PROXY = process.env.XHH_WARP_PROXY || 'http://127.0.0.1:8118'
 // 直连被判出口风控时换 WARP 出口重试一次，不做业务重试链
 const RISK_RETCODES = new Set([-464, 1002, -100, 1034, 5003, -501002, 10041])
 
+function tokenShape(value) {
+  if (value == null) return 'missing'
+  if (typeof value === 'string') return `string:${value.length}`
+  if (typeof value === 'object') return Array.isArray(value) ? 'array' : `object:${Object.keys(value).sort().join(',')}`
+  return typeof value
+}
+
 function passDs(q = '', b = '') {
   const t = Math.floor(Date.now() / 1000)
   const r = Math.floor(100001 + Math.random() * 99999)
@@ -169,7 +176,9 @@ export async function exchangeStoken({ stuid, stoken, mid } = {}) {
         body: { src_token: { token: stoken, token_type: 1 }, mid, dst_token_type: dst },
       })
       code = res?.retcode
-      token = res?.data?.token?.token || ''
+      const rawToken = res?.data?.token
+      token = rawToken?.token || (typeof rawToken === 'string' ? rawToken : '')
+      if (typeof logger !== 'undefined') logger.mark?.(`[xhh][ckRefresh] 会话交换 ${key} retcode=${code} tokenShape=${tokenShape(rawToken)} tokenPresent=${Boolean(token)}`)
     }
     if (!token) {
       const legacy = await passCall(`${PASS_API}/account/auth/api/${legacyApi}`, {
@@ -180,6 +189,7 @@ export async function exchangeStoken({ stuid, stoken, mid } = {}) {
         key === 'cookieToken'
           ? legacy?.data?.cookie_token || ''
           : legacy?.data?.ltoken || legacy?.data?.token?.token || ''
+      if (typeof logger !== 'undefined') logger.mark?.(`[xhh][ckRefresh] 旧接口 ${key} retcode=${legacy?.retcode} tokenShape=${tokenShape(legacy?.data?.token)} tokenPresent=${Boolean(legacyToken)}`)
       if (legacyToken) {
         token = legacyToken
         code = legacy?.retcode
@@ -193,7 +203,7 @@ export async function exchangeStoken({ stuid, stoken, mid } = {}) {
   }
   if (typeof logger !== 'undefined' && (!out.cookieToken || !out.ltoken)) {
     logger.warn(
-      `[xhh][ckRefresh] 换票未拿全 cookie=${out.retcodes.cookieToken} ltoken=${out.retcodes.ltoken}${mid ? '' : '（缺 mid，只能走老接口）'}`,
+      `[xhh][ckRefresh] 换票未拿全 cookieRetcode=${out.retcodes.cookieToken} ltokenRetcode=${out.retcodes.ltoken} cookiePresent=${Boolean(out.cookieToken)} ltokenPresent=${Boolean(out.ltoken)}${mid ? '' : '（缺 mid，只能走老接口）'}`,
     )
   }
   return out

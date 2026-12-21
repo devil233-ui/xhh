@@ -2,9 +2,8 @@
  * 三游戏兑换码：码源抓取与兑换请求。
  *
  * 移植自 xhh-TL（cchanlan）的 utils/redeemClient.js（提交 4ae715d + 23eae30）。
- * 与上游的差异只有网络层：按 master 的约定改走 utils/mysReq.js（米游社统一入口，
- * 节点优选 + 失败换 IP + 图鉴缓存），不再直接 node-fetch。其余逻辑（码源、时窗、
- * 缓存、返回码表）保持上游行为，方便日后跟上游对账。
+ * 兑换网关与冷却移植自 xhh-TL-modules 兑换2.1.9（42b427d9）。
+ * 保留本地官方码源、mysReq 与直连/WARP 路由；代理建隧道也纳入全程超时。
  *
  * 码源只有官方一处：米游社官方账号的前瞻直播帖 → act_id → miyolive 拿 code_ver → refreshCode。
  * 上游原本还接 db.hashblen.com/codes，那是国际服汇总（STARRAILGIFT / ZENLESSGIFT 这类英文常驻码），
@@ -17,7 +16,7 @@ import mysReq from './mysReq.js'
 
 export const GAMES = {
   gs: { biz: 'hk4e_cn', host: 'https://hk4e-api.mihoyo.com', name: '原神', source: 'genshin', official: '75276539', gid: 2 },
-  sr: { biz: 'hkrpg_cn', host: 'https://public-operation-hkrpg.mihoyo.com', name: '星铁', source: 'hsr', official: '80823548', gid: 6 },
+  sr: { biz: 'hkrpg_cn', host: 'https://hkrpg-api.mihoyo.com', fallbackHosts: ['https://public-operation-hkrpg.mihoyo.com'], name: '星铁', source: 'hsr', official: '80823548', gid: 6 },
   zzz: { biz: 'nap_cn', host: 'https://public-operation-nap.mihoyo.com', name: '绝区零', source: 'zzz', official: '152039148', gid: 8 },
 }
 
@@ -66,67 +65,114 @@ export function parseCommand(msg) {
   return { game, action: 'redeem', codes }
 }
 
-/** 兑换域名不走节点优选：实测直连 DNS 顺序 0.6~0.9s 就通，而 mysFetch 的「16 节点探测 + 3×8s 换节点」
- *  曾把 20s 预算耗光、让请求自己被 abort（2026-11-21 线上 zzz 兑换事故）。失败时换本机 WARP 出口
- *  再试一次，只做一跳兜底，不叠业务重试链。 */
-const REDEEM_HOSTS = new Set(Object.values(GAMES).map(g => new URL(g.host).hostname))
-// 本机 warp-http-bridge.service 把 WARP 的 SOCKS5 桥成 HTTP CONNECT，监听 8118（与 ckRefresh 同一个桥）
+/** 兑换请求直连；只有连接/超时故障换 WARP。HTTP 错误交给主备网关处理，
+ *  尤其不能在 429 后经可能回退直连的桥反复撞同一入口。 */
+const REDEEM_HOSTS = new Set(Object.values(GAMES).flatMap(g => [g.host, ...(g.fallbackHosts || [])]).map(host => new URL(host).hostname))
 const WARP_PROXY = process.env.XHH_WARP_PROXY || 'http://127.0.0.1:8118'
-/** 兑换请求预算：官方接口正常 0.4~0.9s 返回，留到 25s 只为兜住偶发抖动 */
 const REDEEM_TIMEOUT = 25000
-
-/** 直连（系统 DNS 顺序，不经节点优选） */
-async function directJson(url, { method = 'GET', headers, body } = {}) {
-  const res = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(REDEEM_TIMEOUT) })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  const data = await res.json()
-  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('接口返回格式异常')
-  return data
+const requestError = (kind, message, details = {}) => Object.assign(new Error(message), { kind, ...details })
+function retryAfterMs(value) {
+  if (value == null || String(value).trim() === '') return 60000
+  const seconds = Number(value)
+  const delay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - Date.now()
+  return Number.isFinite(delay) && delay > 0 ? Math.min(24 * 3600000, delay) : 60000
 }
-
-/** 换 WARP 出口重试（本机 8118 桥，证据见 ckRefresh 的 WARP 段） */
-async function warpJson(url, { method = 'GET', headers, body } = {}) {
-  const [{ HttpsProxyAgent }, https] = await Promise.all([
-    import('https-proxy-agent'),
-    import('node:https'),
-  ])
-  const agent = new HttpsProxyAgent(WARP_PROXY)
-  return await new Promise((resolve, reject) => {
-    const req = https.request(url, { method, headers, agent, timeout: REDEEM_TIMEOUT }, (res) => {
-      let buf = ''
-      res.setEncoding('utf8')
-      res.on('data', c => (buf += c))
-      res.on('end', () => {
-        if (res.statusCode < 200 || res.statusCode >= 300) return reject(new Error(`HTTP ${res.statusCode}`))
-        try {
-          const data = JSON.parse(buf)
-          if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('结构异常')
-          resolve(data)
-        } catch (err) {
-          reject(new Error(err?.message === '结构异常' ? '接口返回格式异常' : `解析失败 ${buf.slice(0, 80)}`))
-        }
-      })
-    })
-    req.on('timeout', () => req.destroy(new Error(`等待响应超时（${REDEEM_TIMEOUT}ms）`)))
-    req.on('error', reject)
-    if (body !== undefined && body !== null) req.write(body)
-    req.end()
+function networkError(error, signal) {
+  if (signal?.aborted || ['AbortError', 'TimeoutError'].includes(error?.name)) return requestError('timeout', '接口请求超时')
+  return error.kind ? error : requestError('network', error?.message || '接口连接失败')
+}
+function responseError(status, headers) {
+  return requestError('http', `HTTP ${status}`, {
+    status, retryAfter: status === 429 ? retryAfterMs(headers?.get?.('retry-after') ?? headers?.['retry-after']) : 0,
   })
 }
+function checkJson(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw requestError('invalid', '接口返回格式异常')
+  return data
+}
+async function directJson(url, { method = 'GET', headers, body } = {}) {
+  const signal = AbortSignal.timeout(REDEEM_TIMEOUT)
+  try {
+    const res = await fetch(url, { method, headers, body, signal, redirect: 'error' })
+    if (!res.ok) {
+      res.body?.cancel?.().catch(() => {})
+      throw responseError(res.status, res.headers)
+    }
+    let data
+    try { data = await res.json() }
+    catch (error) {
+      if (signal.aborted || ['AbortError', 'TimeoutError'].includes(error.name)) throw error
+      throw requestError('invalid', '接口返回的内容不是有效 JSON')
+    }
+    return checkJson(data)
+  } catch (error) { throw networkError(error, signal) }
+}
 
-/** 统一请求：兑换域名直连 + WARP 兜底；其余接口照旧走 mysReq（节点优选，20s 超时） */
+/** 同一个 AbortSignal 同时绑定请求和代理 TCP/TLS 连接，覆盖 CONNECT 尚无响应的阶段。 */
+async function warpJson(url, { method = 'GET', headers, body } = {}) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), REDEEM_TIMEOUT)
+  let agent
+  try {
+    const [{ HttpsProxyAgent }, https] = await Promise.all([import('https-proxy-agent'), import('node:https')])
+    if (controller.signal.aborted) throw requestError('timeout', '接口请求超时')
+    agent = new HttpsProxyAgent(WARP_PROXY, { signal: controller.signal })
+    return await new Promise((resolve, reject) => {
+      const req = https.request(url, { method, headers, agent, signal: controller.signal }, res => {
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          const error = responseError(res.statusCode, res.headers)
+          res.destroy()
+          reject(error)
+          return
+        }
+        let buf = ''
+        let bytes = 0
+        res.setEncoding('utf8')
+        res.on('data', chunk => {
+          bytes += Buffer.byteLength(chunk)
+          if (bytes > 2 * 1024 * 1024) {
+            req.destroy(requestError('invalid', '接口响应过大'))
+            return
+          }
+          buf += chunk
+        })
+        res.on('error', reject)
+        res.on('aborted', () => reject(requestError('network', '接口连接中断')))
+        res.on('end', () => {
+          try {
+            let data
+            try { data = JSON.parse(buf) }
+            catch (_) { throw requestError('invalid', '接口返回的内容不是有效 JSON') }
+            resolve(checkJson(data))
+          } catch (error) { reject(error) }
+        })
+      })
+      req.on('error', reject)
+      if (body !== undefined && body !== null) req.write(body)
+      req.end()
+    })
+  } catch (error) { throw networkError(error, controller.signal) }
+  finally {
+    clearTimeout(timer)
+    // 成功、拒绝 CONNECT、半途断流都取消未完成的底层连接。
+    controller.abort()
+    agent?.destroy()
+  }
+}
+
+/** 官方码源与角色查询沿用 mysReq；兑换网关直连加有限 WARP 兜底。 */
 export async function requestJson(url, options = {}) {
-  const host = String(url).replace(/^https?:\/\//, '').split('/')[0]
+  const host = new URL(url).hostname
   if (REDEEM_HOSTS.has(host)) {
-    try {
-      return await directJson(url, options)
-    } catch (err) {
-      const first = err?.message || String(err)
-      globalThis.logger?.warn?.(`[xhh][兑换码] ${host} 直连失败（${first}），改走 WARP 出口重试一次`)
-      try {
-        return await warpJson(url, options)
-      } catch (err2) {
-        throw new Error(`${host} 直连失败（${first}），WARP 也失败（${err2?.message || err2}）`)
+    try { return await directJson(url, options) }
+    catch (error) {
+      if (!['network', 'timeout'].includes(error.kind)) throw error
+      globalThis.logger?.warn?.(`[xhh][兑换码] ${host} 直连失败（${error.message}），改走 WARP 出口重试一次`)
+      try { return await warpJson(url, options) }
+      catch (second) {
+        throw Object.assign(new Error(`${host} 直连失败（${error.message}），WARP 也失败（${second.message}）`), {
+          kind: second.kind, status: second.status, retryAfter: second.retryAfter,
+        })
       }
     }
   }
@@ -246,17 +292,52 @@ export async function getRoles(game, ck) {
   return { retcode: 0, roles: data.data.list.filter(r => r.game_biz === GAMES[game].biz && r.game_uid && r.region) }
 }
 
-/**
- * 兑换单个码。webExchangeCdkey 只认 Cookie，不需要 DS 签名（与上游一致），
- * 所以这里保持 TL 的极简请求，没有额外拼 app 端签名。
- */
+// 沿用已验证的网页请求头；主备网关使用同一角色与凭据。
+const webHeaders = ck => ({
+  Cookie: ck,
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36',
+  Referer: 'https://webstatic.mihoyo.com/',
+  Accept: 'application/json, text/plain, */*',
+  'Accept-Language': 'zh-CN,zh;q=0.9',
+})
+
+// 网关冷却在本进程的账号/手动/自动任务间共用，到期后恢复原优先级。
+const gatewayCooldowns = new Map()
+const exchangeHosts = g => [g.host, ...(g.fallbackHosts || [])]
+function gatewayError(failures) {
+  const limited = failures.filter(error => error.status === 429)
+  const kinds = new Set(failures.map(error => error.kind))
+  let message = '兑换网关暂不可用，请稍后再试'
+  if (limited.length === failures.length) message = '兑换网关限流（HTTP 429），请稍后再试'
+  else if (limited.length) message = '兑换网关暂不可用（部分网关限流 HTTP 429），请稍后再试'
+  else if (kinds.size === 1) {
+    if (kinds.has('timeout')) message = '兑换请求超时，请稍后再试'
+    else if (kinds.has('network')) message = '兑换网关连接失败，请稍后再试'
+    else if (kinds.has('invalid')) message = '兑换接口返回异常，请稍后再试'
+    else if (kinds.has('http')) message = `兑换服务暂不可用（HTTP ${failures[0].status}），请稍后再试`
+  }
+  return Object.assign(new Error(message), { code: 'REDEEM_GATEWAY', failures })
+}
 export async function redeemCode(game, role, ck, code) {
   const g = GAMES[game]
   const q = new URLSearchParams({ uid: String(role.game_uid), region: role.region, cdkey: code, game_biz: g.biz, lang: 'zh-cn' })
-  const data = await requestJson(`${g.host}/common/apicdkey/api/webExchangeCdkey?${q}`, {
-    headers: { Cookie: ck, Referer: 'https://webstatic.mihoyo.com/' },
-  })
-  if (typeof data.retcode !== 'number') throw new Error('兑换结果缺少 retcode')
-  globalThis.logger?.info?.(`[xhh][兑换码] ${game}/${role.game_uid}/${code} retcode=${data.retcode} message=${String(data.message || '').slice(0, 200)}`)
-  return { retcode: data.retcode, msg: MESSAGES[data.retcode] || '兑换失败，请稍后再试' }
+  const failures = []
+  for (const host of exchangeHosts(g)) {
+    if ((gatewayCooldowns.get(host) || 0) > Date.now()) {
+      failures.push({ kind: 'http', status: 429 })
+      continue
+    }
+    try {
+      const data = await requestJson(`${host}/common/apicdkey/api/webExchangeCdkey?${q}`, { headers: webHeaders(ck) })
+      if (!Number.isFinite(data.retcode)) throw requestError('invalid', '兑换结果缺少数值 retcode')
+      // 数值业务结果即本次兑换的结论，成功、已用及登录异常都不能再换网关重兑。
+      globalThis.logger?.info?.(`[xhh][兑换码] ${game}/${role.game_uid}/${code} @${host} retcode=${data.retcode} message=${String(data.message || '').slice(0,200)}`)
+      return { retcode: data.retcode, msg: MESSAGES[data.retcode] || '兑换失败，请稍后再试' }
+    } catch (error) {
+      if (error.status === 429) gatewayCooldowns.set(host, Date.now() + error.retryAfter)
+      failures.push({ kind: error.kind || 'network', status: error.status })
+      globalThis.logger?.warn?.(`[xhh][兑换码] ${game} ${host} 不可用：${error.message}`)
+    }
+  }
+  throw gatewayError(failures)
 }

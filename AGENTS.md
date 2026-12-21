@@ -1,5 +1,7 @@
 # xhh项目操作说明
 
+逐级读取上一级提示词至最高层为止
+
 ## 星铁光锥文本抽取（2026-10-17 修，05530b1）
 
 - 米游社光锥 wiki 原文的「技能」段首部混着侧栏导航词（基础介绍/命途/稀有度）与技能名，`extractHonkaiStarRailData`（apps/wiki.js:335）负责剥掉：先按「光锥描述」截断（防描述混入技能区），再逐个剥导航词，最后从首个谓语字（使/装/获/每当/其）截出正文；正文本身以谓语字开头的句式（「每有1个敌方目标…」）不再剥。
@@ -19,8 +21,8 @@
 
 ## 与上游同步（yu = **v2 分支** / xhh-TL）
 
-- **上游看 `YUYUYUYU2147/xhh` 的 `v2` 分支（远端名 `upstream`），不是 `master`**：对比前先 `git fetch upstream v2`，
-  一律以 `upstream/v2` 为准。`upstream/master` 那条线 2026-07-06 就停更了（tip f898ce6），拿它当上游会得出「上游没更新」的错误结论。
+- **先以 `git remote -v` 核实当前上游**：`upstream` 已改名为 `YUYUYUYU2147/HoYoGet-Plugin`，另一路为 `cchanlan/xhh-TL`。下述 `YUYUYUYU2147/xhh` 的分支数据是改名前历史快照；实际实现仍按 v3 优先、v2 其次核对，不凭旧 master 判断更新。
+- **xhh-TL 兑换模块源码在 `cchanlan/xhh-TL-modules/modules/redeem/`**；主仓只有 `config/modules-catalog.json` 版本和校验值。核对源码、发布包哈希与目录条目，不只看主仓提交标题。
 - 分支现状（2026-10-03 02:1x 实测）：`master` = f898ce6（07-06 停更）；`v2` = 2d2d9c2「doc:更新日志」(10-02 23:16)；
   `v3` = 0b9cd4f「perf(卡池): 自动刷新改为每 30 分钟一次」(10-03 01:54)，**比 v2 多 145 个提交**，是作者更靠前的那条线，偶尔有 v2 没有的修复。
 - 本地 `master` 与上游的共同祖先停在 2026-05-28：本地领先 v2 77 个提交、v2 领先本地 519 个，属**内容相近但历史分叉**，
@@ -73,15 +75,16 @@
 - 订阅按 `[bot, qq, game]` 存（`subKey`），开启后兑的是**该 QQ 名下该游戏的全部绑定 uid**，不是全局所有用户。
 - 自测：`cd /root/Yunzai && node plugins/xhh/temp/redeem-selftest.mjs`（29 例）。cwd 必须是 `/root/Yunzai`，脚本内先 stub 全局量，否则 `#xhh` 链读不到 `config/default_config/`。
 - `utils/redeemClient.js` 不在热加载范围（`/root/Yunzai/AGENTS.md` 第 30/36 行），改它之后要 `#重启`。
-- **兑换怎么落到账号上**：`GET https://hk4e-api.mihoyo.com/common/apicdkey/api/webExchangeCdkey?uid=&region=&cdkey=&game_biz=hk4e_cn&lang=zh-cn`，header 只带 `Cookie` + `Referer`，**不需要 DS 签名**（`utils/redeemClient.js:181-194` 的注释与实测都印证：Cookie 有效时返回的是码本身的错误如 `-2001 兑换码已过期`，Cookie 无效才会是 `-100/-1071`）。这不是往游戏账号里写数据，是请求官方服务器校验 CDK 后把奖励投进该 `uid` 的游戏内邮箱，玩家下次登录在邮箱领。星铁/绝区零同构，只换 host 与 `game_biz`（`hkrpg_cn`/`nap_cn`）。
+- **兑换怎么落到账号上**：`GET https://hk4e-api.mihoyo.com/common/apicdkey/api/webExchangeCdkey?uid=&region=&cdkey=&game_biz=hk4e_cn&lang=zh-cn`，header 使用 `Cookie`、网页 `User-Agent`、`Referer` 等，**不需要 DS 签名**（接口注释与既有实测印证：Cookie 有效时返回的是码本身的错误如 `-2001 兑换码已过期`，Cookie 无效才会是 `-100/-1071`）。这不是往游戏账号里写数据，是请求官方服务器校验 CDK 后把奖励投进该 `uid` 的游戏内邮箱，玩家下次登录在邮箱领。星铁/绝区零同构，只换 host 与 `game_biz`（`hkrpg_cn`/`nap_cn`）。
 - **`region` 必须与角色实际区服一致**（官服 `cn_gf01`、B服 `cn_qd01` 等），由 `getUserGameRolesByCookie` 返回的 `region` 提供，不要写死；`game_uid` 与 `region` 错配会兑换失败。
 - **这是官方网页在用的接口，但不是开放 API**：没有文档、无开发者授权、有频率与风控（`-2016` 冷却、`-1033/-1035/-1071/-100` 鉴权或风控）。游戏内「设置→账户→兑换码」走客户端协议，与这条 HTTP 路径不是同一条，别混为一谈。
 - **国服没有任何面向用户的兑换页**：2026-11-06 实测 `webstatic.mihoyo.com/bbs/event/cdkey/index.html`、同站 `/ys/event/`、`/common/`、`/app/community-game-fe/cdkey/`、老域名 `bbs.mihoyo.com/bbs/event/`、`www.miyoushe.com/bbs/event/` 与 `act.mihoyo.com/event/cdkey/` 全部 404；同一天用 adb 遍历米游社 App（「我的」七宫格 = 兑换中心/创作中心/米游铺/奇匠中心/米游币/游戏中心/支付中心、星铁工具箱全项、工具集合页「其他工具」横滑到底）也没有任何兑换码入口。**国服入口只有游戏内「设置→账户→兑换码」**。`webExchangeCdkey` 我们能直接调通（见上条），但它对应的官方前端入口找不到，不要再去找「网页版兑换页」，它不存在。网页兑换只有**国际服**有：`https://www.hoyolab.com/redeem`（实测 200，对应接口是 `webExchangeCdkeyHyl`，host 形如 `sg-hk4e-api.hoyolab.com`，与国服的 `webExchangeCdkey` 不是同一套）。
 - **`Cookie` 等于账号登录态**（`ltuid` + `cookie_token`/`stoken`），兑换请求必须带；日志与报错里不得打印 Cookie 原文。
-- **网络层别用节点优选（2026-11-21 修）**：三个兑换 host（`hk4e-api` / `public-operation-hkrpg` / `public-operation-nap`）走**原生 fetch（系统 DNS 顺序）**，失败才换本机 WARP 出口（`XHH_WARP_PROXY`，默认 `http://127.0.0.1:8118`，与 `utils/ckRefresh.js` 同一个桥）重试一次，见 `utils/redeemClient.js` 的 `REDEEM_HOSTS`／`directJson`／`warpJson`。起因是一次线上 zzz 兑换：`[mys] … 16 个节点全部探测失败`（探测 3s/节点）后退到 DNS 顺序，而 mysFetch 是「每节点 8s、最多 3 个节点」＝24s 上限，`requestJson` 自己的 20s 预算先到点，报「请求已取消」。实测直连比 WARP 快一倍（nap 0.91s vs 1.85s、api-takumi 0.61s vs 1.24s），所以**这个域不缺墙，缺的是别在探测上把预算烧掉**。码源（`api.mihoyo.com`、`miyolive`、bbs）仍走 `utils/mysReq.js`，别一起改。
-- 验证网络层：`temp/redeem-latency.mjs <QQ> <uid> [game]` 用**无效码**打 `webExchangeCdkey` 只测耗时（不消费真码，实测 0.4~0.7s 返回 `-2003 无效的兑换码`，隔 4 秒内再打会 `-2016 冷却`）；`temp/request-check.mjs` 故意打 404 把「直连失败 → WARP 兜底」那条腿跑通（错误文案里应同时出现两边的原因）；`temp/netcheck.mjs [url]` 比原生 fetch 与 mysReq 的耗时。
+- **兑换网络与网关（适配 xhh-TL 兑换2.1.9）**：星铁主入口 `hkrpg-api.mihoyo.com`，备用 `public-operation-hkrpg.mihoyo.com`。只在 HTTP/网络/返回格式异常时切入口，有限数值业务 `retcode` 不换入口。429 按 `Retry-After`（秒数或日期，无有效值默认60秒）冷却并跳过该入口；全失败暂停本批全部账号和码，不计业务次数。`-2016` 等共享6500ms间隔后只重试一次，并重新检查锁、模块开关、订阅。
+- **继续避免节点优选烧掉兑换预算**：兑换域名原生 fetch；仅连接/超时故障允许 WARP 一次（`XHH_WARP_PROXY`，默认 `http://127.0.0.1:8118`）。HTTP429/5xx/非JSON不走WARP。代理须把同一个 `AbortSignal` 同时传给 `HttpsProxyAgent` 与请求；只用 `https.request({timeout})` 无法约束代理 CONNECT 黑洞。码源和角色查询保留 `mysReq`。
+- **兑换回归**：项目根运行 `node --test tests/redeem-gateway.test.mjs`，只使用模拟兑换接口/内存Redis及本机回环代理，不消费真码。测试覆盖37项；可用 `XHH_REDEEM_SOURCE_ROOT=file:///旧版目录/` 对两份旧源码复跑。旧的 `temp/request-check.mjs` 用404触发WARP的预期已过时（HTTP错误现在不经WARP）。历史 `retcode:null` 且未完成的兑换请求记录在读取时恢复，不要清空成功记录。
+- **无线上沙盒时**：直接 handler 检查仅能证明独立进程入口；既有 `temp/handler-check.mjs` 导入后可能保留后台任务，必须加外部超时，不能把脚本有输出等同线上已加载。`utils/redeemClient.js` 改完仍需应用级 `#重启`，PM2 PID没变不能判定未重启。
 
-- **上游同步（2026-11-20 对齐 `qsyhh/xiaoyao-cvs-plugin` 的 `5597b32b`「修复通行证扫码登录与凭据换取」）**：兑换码侧只同步了两点——`requestJson` 的超时/abort 报错统一带上域名（否则只有「请求已取消」，定位不到是哪个接口），以及 `getAutoCodes` 的 `refreshCode` 失败按「非直播期正常」处理并只 warn。`temp/handler-check.mjs` 可在没有锅巴 token 时直接给 handler 喂消息（只跑状态/帮助/非法码等只读分支），比沙盒快。
 
 ## 扫码登录（apps/user.js 的 sm()，2026-11-20 起走 app 端端点）
 
@@ -90,7 +93,7 @@
 - **换票链路（2026-11-21 实测重写）**：`account/auth/api/getCookieAccountInfoBySToken` 与 `getLTokenBySToken` 对这条 stoken 已基本关闭——同一 stoken 换头组、去掉/保留 DS、换 app_version（2.112→3.0.0）、换出口 IP（WARP）都是 `-464`／`1002`，既不是设备也不是风控。改用会话交换：`POST https://passport-api.mihoyo.com/account/ma-cn-session/app/exchange`，body `{src_token:{token:<stoken>,token_type:1}, mid, dst_token_type}`，`4` 换 cookie_token、`2` 换 ltoken，**mid 必填**（缺了回 `-3001 参数不合法`）。老接口只留兜底。
 - 失败判据：`-3503` = 设备/头/IP 风控（先查 device_id 是否稳定、header 是否齐全）；`-3501` = 二维码过期（重新 `#扫码登录`）；`-3001` = 换票缺 mid；`-464`／`1002` 在**换票**上基本等于「走了老接口」，不代表人机验证；`-100` = 这条 stoken 本身失效。别一律当「接口改了」。
 - 验证脚本：`temp/exchange-check.mjs <QQ> [uid] [--full]` 只换票不发码（`--full` 再用 `stokenToCookie` 拼 ck 查一次绑定角色）；换票调试优先用它，别拿主号反复试。
-- **角色列表不能用 stoken 版**：`api(e,{type:"GameRoles"})` 打的是 `getUserGameRolesByStoken`，对 app 端换来的 v2 stoken 恒回 `-10001 invalid request`（`res.data` 为空 → `Cannot read properties of undefined (reading 'list')`，2026-11-21 线上崩过一次）。改用 `https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie`（不带 `game_biz` 就一次列出全部游戏角色，只认 Cookie、不需要 DS），并对空列表兜底提示「ck 已保存，稍后 #刷新ck」。`temp/roles-check.mjs <QQ> <uid>` 对比两个接口的 retcode 与角色数。
+- **角色列表不能用 stoken 版**：`api(e,{type:"GameRoles"})` 打的是 `getUserGameRolesByStoken`，对 app 端换来的 v2 stoken 恒回 `-10001 invalid request`（`res.data` 为空 → `Cannot read properties of undefined (reading 'list')`，2026-11-21 线上崩过一次）。改用 `https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie`（不带 `game_biz` 就一次列出全部游戏角色，只认 Cookie、不需要 DS）；扫码流程构造的 Cookie 必须带 `account_id=<ltuid>`，缺少该字段时同一有效 Cookie 会返回 `-100`。若角色列表暂时为空，仅更新本地同一 `stuid` 的既有记录凭据，不要覆盖别的通行证，也不要创建无法关联 UID 的假角色；无匹配记录时提示用户稍后重试。`temp/roles-check.mjs <QQ> <uid>` 对比两个接口的 retcode 与角色数。
 - 二维码窗口 3 分钟：提示语、`reply_recallMsg` 撤回时间、轮询上限（`n <= 180`）三处要一起改，漏一处就会出现「提示说3分钟、消息1分钟就撤了」。
 
 ## 沙盒验证（改完必跑）

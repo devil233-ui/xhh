@@ -19,6 +19,7 @@ import {
 } from "../../other/restart.js";
 // 凭据换取（通行证三件套 → cookie_token/ltoken），与 system/mhy.js、兑换码共用同一实现
 import { exchangeStoken, passRequestHeaders } from "../utils/ckRefresh.js";
+import { buildScanCookie, updateExistingStokenEntries } from "../utils/scanLoginFallback.js";
 
 const BH3_LEGACY_REGIONS = ["android01", "ios01", "pc01", "bb01", "yyb01", "hun01", "hun02"];
 
@@ -309,7 +310,7 @@ export class user extends plugin {
                 }
                 if (!e.no_reply) e.no_reply = e.reply;
                 e.reply = msg => { sendMsg.push(msg); };
-                e.msg = `ltoken=${ltokenFinal};ltuid=${ltuidFinal};cookie_token=${cookieToken}`;
+                e.msg = buildScanCookie({ ltoken: ltokenFinal, ltuid: ltuidFinal, cookieToken });
                 headers.Cookie = e.msg;
                 try {
                     const userck = (await import(`file://${process.cwd()}/plugins/genshin/model/user.js`)).default;
@@ -323,17 +324,21 @@ export class user extends plugin {
                     // 角色列表走 Cookie 版：getUserGameRolesByStoken 对 app 端拿到的 v2 stoken
                     // 恒回 -10001 invalid request（2026-11-21 实测），而 byCookie 不传 game_biz
                     // 就能一次列出全部游戏角色，且只认 Cookie、不需要 DS。
-                    const rolesRes = await mysReq(
-                        "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie",
-                        {
-                            method: "GET",
-                            headers: { Cookie: e.msg },
-                            signal: AbortSignal.timeout(15000)
-                        }
-                    ).then(r => r.json()).catch(err => {
+                    let rolesRes = {};
+                    try {
+                        const rolesHttp = await mysReq(
+                            "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie",
+                            {
+                                method: "GET",
+                                headers: { Cookie: e.msg },
+                                signal: AbortSignal.timeout(15000)
+                            }
+                        );
+                        rolesRes = await rolesHttp.json();
+                        logger.mark(`[xhh][sm] 角色列表响应 http=${rolesHttp?.status ?? "unknown"} ok=${Boolean(rolesHttp?.ok)} retcode=${rolesRes?.retcode ?? "missing"} dataList=${Array.isArray(rolesRes?.data?.list)}`);
+                    } catch (err) {
                         logger.error(`[xhh][sm] 拉取角色列表异常: ${err?.message || err}`);
-                        return {};
-                    });
+                    }
                     const roleList = Array.isArray(rolesRes?.data?.list) ? rolesRes.data.list : [];
                     let data_ = {};
                     /*
@@ -345,8 +350,21 @@ export class user extends plugin {
                     const game_list = [ "hk4e_cn", "hkrpg_cn", "nap_cn", "bh3_cn" ];
                     if (!roleList.length) {
                         logger.error(
-                            `[xhh][sm] 角色列表为空 retcode:${rolesRes?.retcode} ${rolesRes?.message || ""}`
+                            `[xhh][sm] 角色列表为空 retcode:${rolesRes?.retcode} messagePresent=${Boolean(rolesRes?.message)}`
                         );
+                        // 角色查询暂时失败时，保留已有角色记录并更新同一通行证的新凭据，
+                        // 避免下一次 #刷新ck 继续使用已经失效的旧 stoken。
+                        const stokenPath = `./plugins/xhh/data/Stoken/${e.user_id}.yaml`;
+                        const existing = fs.existsSync(stokenPath) ? (yaml.get(stokenPath) || {}) : {};
+                        const updated = updateExistingStokenEntries(existing, {
+                            stuid, stoken: SToken, mid, ltoken,
+                        });
+                        if (updated) {
+                            await this.process_files(stokenPath, existing);
+                            logger.mark(`[xhh][sm] 角色列表未取到，已更新该通行证已有stoken记录`);
+                        } else {
+                            logger.warn(`[xhh][sm] 角色列表未取到且无匹配旧角色记录，未写入无法关联的stoken`);
+                        }
                         sendMsg.push(
                             `ck 已保存，但没拉到角色列表（retcode:${rolesRes?.retcode ?? "网络异常"}），` +
                             `稍后发「#刷新ck」可重试`

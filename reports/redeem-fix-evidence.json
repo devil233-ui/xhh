@@ -1,0 +1,439 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-12T17:21:27.380852+08:00",
+  "scope": "源码及隔离回归；未重启、未执行真实兑换、未验证线上加载",
+  "source": {
+    "repository": "cchanlan/xhh-TL-modules",
+    "tree": "42b427d926bf5c681fd7deb96210ee67e9e125ab",
+    "moduleVersion": "2.1.9",
+    "releaseSha256": "b496769c10a9a70f51d08fc2fe41ebaaad982cd72b576274d83ae9143a041938",
+    "clientGitBlob": "e40e75819c7efc30700ccec480eca543ca1199ff",
+    "appGitBlob": "e941f78c7b7e793121f919d9d55a0e80e8c35376"
+  },
+  "files": {
+    "apps/redeemCodes.js": {
+      "sha256": "84644444bee8a2ef9ccd30ad2462d1992635904cde1708576662585c879c8bea",
+      "lines": 403
+    },
+    "utils/redeemClient.js": {
+      "sha256": "838a1a0b5b6d6e7cb339ad93ac4006c90c376d75366a79cea1e8e42eeef099fa",
+      "lines": 343
+    },
+    "tests/redeem-gateway.test.mjs": {
+      "sha256": "5dd42c1c01ce9ad0fd9d970a36e920bcb214ebf7c7b4f075963a2cc08dcb8a9f",
+      "lines": 155
+    },
+    "AGENTS.md": {
+      "sha256": "0f783f2262d8ceeef1e34957f7eab725d0009fcdb993579c09b70334ed746b10",
+      "lines": 129
+    }
+  },
+  "originalFiles": {
+    "apps/redeemCodes.js": {
+      "sha256": "87ea5f68de673bd96f4c36d270db78bde05addd41a06be29965fddc303e15d31"
+    },
+    "utils/redeemClient.js": {
+      "sha256": "f11daef9d231b8f337db598a6e1c3e89b19c0d05efd6a68d6d1d06bc68b5ed15"
+    },
+    "AGENTS.md": {
+      "sha256": "aed482dca501c28c67eb232e89ecc422420dcedaff4733b836e31b5b0d09cf5c"
+    }
+  },
+  "chronology": [
+    "修改生产代码前已记录旧实现失败，测试替身错误剔除后仍10通过27失败",
+    "再适配生产代码及修正代理超时分类替身；得到37通过0失败",
+    "独立检查要求强化CONNECT接入观测；同一最终版测试对旧源码10通过27失败、新源码37通过0失败"
+  ],
+  "regression": {
+    "command": "node --test tests/redeem-gateway.test.mjs",
+    "sameSuiteSha256": "5dd42c1c01ce9ad0fd9d970a36e920bcb214ebf7c7b4f075963a2cc08dcb8a9f",
+    "oldSourceRoot": "/root/Backup/xhh-redeem-20261212-1703",
+    "old": {
+      "total": 37,
+      "passed": 10,
+      "failed": 27,
+      "cases": [
+        {
+          "ok": false,
+          "name": "三游戏保留角色中文码网页请求头且禁止重定向 gs"
+        },
+        {
+          "ok": false,
+          "name": "三游戏保留角色中文码网页请求头且禁止重定向 sr"
+        },
+        {
+          "ok": false,
+          "name": "三游戏保留角色中文码网页请求头且禁止重定向 zzz"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 -2003"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 -2017"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 -2001"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 -1033"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 -1035"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 -100"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 -2016"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 999"
+        },
+        {
+          "ok": false,
+          "name": "429切备用后跳过冷却入口，到期恢复主入口"
+        },
+        {
+          "ok": false,
+          "name": "Retry-After冷却 秒数"
+        },
+        {
+          "ok": false,
+          "name": "Retry-After冷却 日期"
+        },
+        {
+          "ok": false,
+          "name": "Retry-After冷却 非法"
+        },
+        {
+          "ok": false,
+          "name": "Retry-After冷却 零"
+        },
+        {
+          "ok": false,
+          "name": "Retry-After冷却 负数"
+        },
+        {
+          "ok": false,
+          "name": "非业务异常切备用 {\"status\":503}"
+        },
+        {
+          "ok": false,
+          "name": "非业务异常切备用 {\"jsonError\":{}}"
+        },
+        {
+          "ok": false,
+          "name": "非业务异常切备用 {\"throw\":{}}"
+        },
+        {
+          "ok": false,
+          "name": "非业务异常切备用 {\"throw\":{\"name\":\"AbortError\"}}"
+        },
+        {
+          "ok": false,
+          "name": "非业务异常切备用 {\"body\":{\"message\":\"missing retcode\"}}"
+        },
+        {
+          "ok": false,
+          "name": "非业务异常切备用 {\"body\":[]}"
+        },
+        {
+          "ok": false,
+          "name": "全网关429明确报错且冷却时不发请求"
+        },
+        {
+          "ok": false,
+          "name": "全部网关故障分类 /HTTP 503/"
+        },
+        {
+          "ok": false,
+          "name": "全部网关故障分类 /返回异常/"
+        },
+        {
+          "ok": false,
+          "name": "全部网关故障分类 /连接失败/"
+        },
+        {
+          "ok": false,
+          "name": "全部网关故障分类 /超时/"
+        },
+        {
+          "ok": false,
+          "name": "全网关故障暂停所有账号后续码，不计次数且解锁"
+        },
+        {
+          "ok": false,
+          "name": "网络失败不累计业务次数，下轮自动仍可成功"
+        },
+        {
+          "ok": false,
+          "name": "旧纯网络失败恢复，已成功与业务失败上限保留"
+        },
+        {
+          "ok": false,
+          "name": "-2016等待后仅重试一次，成功继续且只计一轮"
+        },
+        {
+          "ok": false,
+          "name": "-2016持续时请求两次且停止后续码"
+        },
+        {
+          "ok": true,
+          "name": "冷却期间取消订阅停止重试"
+        },
+        {
+          "ok": true,
+          "name": "冷却期间关闭模块停止重试"
+        },
+        {
+          "ok": false,
+          "name": "冷却期间锁失效停止重试"
+        },
+        {
+          "ok": false,
+          "name": "本机真实CONNECT黑洞按预算取消且回收连接"
+        }
+      ],
+      "rawSha256": "3bf889809147a79d86176e63870ea2c438050736b4f3400eae0c2eec05ecfe09"
+    },
+    "new": {
+      "total": 37,
+      "passed": 37,
+      "failed": 0,
+      "cases": [
+        {
+          "ok": true,
+          "name": "三游戏保留角色中文码网页请求头且禁止重定向 gs"
+        },
+        {
+          "ok": true,
+          "name": "三游戏保留角色中文码网页请求头且禁止重定向 sr"
+        },
+        {
+          "ok": true,
+          "name": "三游戏保留角色中文码网页请求头且禁止重定向 zzz"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 -2003"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 -2017"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 -2001"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 -1033"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 -1035"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 -100"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 -2016"
+        },
+        {
+          "ok": true,
+          "name": "业务结果不切换重兑 999"
+        },
+        {
+          "ok": true,
+          "name": "429切备用后跳过冷却入口，到期恢复主入口"
+        },
+        {
+          "ok": true,
+          "name": "Retry-After冷却 秒数"
+        },
+        {
+          "ok": true,
+          "name": "Retry-After冷却 日期"
+        },
+        {
+          "ok": true,
+          "name": "Retry-After冷却 非法"
+        },
+        {
+          "ok": true,
+          "name": "Retry-After冷却 零"
+        },
+        {
+          "ok": true,
+          "name": "Retry-After冷却 负数"
+        },
+        {
+          "ok": true,
+          "name": "非业务异常切备用 {\"status\":503}"
+        },
+        {
+          "ok": true,
+          "name": "非业务异常切备用 {\"jsonError\":{}}"
+        },
+        {
+          "ok": true,
+          "name": "非业务异常切备用 {\"throw\":{}}"
+        },
+        {
+          "ok": true,
+          "name": "非业务异常切备用 {\"throw\":{\"name\":\"AbortError\"}}"
+        },
+        {
+          "ok": true,
+          "name": "非业务异常切备用 {\"body\":{\"message\":\"missing retcode\"}}"
+        },
+        {
+          "ok": true,
+          "name": "非业务异常切备用 {\"body\":[]}"
+        },
+        {
+          "ok": true,
+          "name": "全网关429明确报错且冷却时不发请求"
+        },
+        {
+          "ok": true,
+          "name": "全部网关故障分类 /HTTP 503/"
+        },
+        {
+          "ok": true,
+          "name": "全部网关故障分类 /返回异常/"
+        },
+        {
+          "ok": true,
+          "name": "全部网关故障分类 /连接失败/"
+        },
+        {
+          "ok": true,
+          "name": "全部网关故障分类 /超时/"
+        },
+        {
+          "ok": true,
+          "name": "全网关故障暂停所有账号后续码，不计次数且解锁"
+        },
+        {
+          "ok": true,
+          "name": "网络失败不累计业务次数，下轮自动仍可成功"
+        },
+        {
+          "ok": true,
+          "name": "旧纯网络失败恢复，已成功与业务失败上限保留"
+        },
+        {
+          "ok": true,
+          "name": "-2016等待后仅重试一次，成功继续且只计一轮"
+        },
+        {
+          "ok": true,
+          "name": "-2016持续时请求两次且停止后续码"
+        },
+        {
+          "ok": true,
+          "name": "冷却期间取消订阅停止重试"
+        },
+        {
+          "ok": true,
+          "name": "冷却期间关闭模块停止重试"
+        },
+        {
+          "ok": true,
+          "name": "冷却期间锁失效停止重试"
+        },
+        {
+          "ok": true,
+          "name": "本机真实CONNECT黑洞按预算取消且回收连接"
+        }
+      ],
+      "rawSha256": "9e334775c7a624c4a8d100448e8ac257065bb43bf8607dccc1d24d23737a4477"
+    }
+  },
+  "syntax": [
+    {
+      "file": "apps/redeemCodes.js",
+      "exitCode": 0
+    },
+    {
+      "file": "utils/redeemClient.js",
+      "exitCode": 0
+    },
+    {
+      "file": "tests/redeem-gateway.test.mjs",
+      "exitCode": 0
+    }
+  ],
+  "diffCheckExitCode": 0,
+  "existingSelftest": {
+    "passed": 29,
+    "failed": 0,
+    "exitCode": 0,
+    "rawSha256": "f29699e3ae9bd78c65c66d24644da6428aa2431f3fcf4750e3c2706488d97345"
+  },
+  "handler": {
+    "replyCounts": [
+      1,
+      1,
+      1
+    ],
+    "exitCode": 124,
+    "online": false,
+    "note": "隔离进程内存Redis，导入后后台任务未退出，外部15秒限时结束"
+  },
+  "sandbox": {
+    "checkedAt": "2026-12-12 17:16:41 +0800",
+    "onlineSandbox": "not-run",
+    "tests": [],
+    "reason": "HTTP 507"
+  },
+  "connectBlackhole": {
+    "requestBudgetMs": 80,
+    "testWatchdogMs": 500,
+    "requiredAccepted": 1,
+    "requiredConnectHeaders": 1,
+    "requiredActiveSocketsAfterCancellation": 0,
+    "closedMustEqualAccepted": true,
+    "assertBeforeForcedCleanup": true
+  },
+  "independentReview": {
+    "agent": "redeem-check",
+    "finalSuitePassed": 37,
+    "finalSuiteFailed": 0,
+    "finalSuiteDurationMs": 324.66,
+    "finalConnectCaseDurationMs": 136,
+    "blockingFindings": [],
+    "finalOldBaselineRerunByReviewer": false,
+    "note": "首次独立核验已复跑旧10/27；强化接入断言后最终旧版由主代理复跑，评估者可再次复跑"
+  },
+  "live": {
+    "restarted": false,
+    "loadedNewClientVerified": false,
+    "realRedemptionPerformed": false,
+    "gitCommitOrPush": false
+  },
+  "limitations": [
+    "模拟Redis不验证真实TTL及并发调度；真实回环代理仅覆盖CONNECT黑洞取消",
+    "角色列表获取失败的原有处理分支本次未改；不将其纳入网关故障不计次数保证",
+    "同批先前已完成的码仍保留业务记录；全网关故障停止后续码和账号",
+    "每条网络路径25秒预算；星铁两入口且各一次WARP时总耗时理论可接近100秒，并非整轮25秒"
+  ],
+  "finalAudit": {
+    "outcome": "inconclusive",
+    "goalRemainsOpen": true,
+    "gap": "audit_dispatch_failed",
+    "error": "preset:clearai-evaluator+outputSchema:Cannot read properties of undefined (reading 'id')",
+    "note": "自动验收未派出评估者；不得把已有子代理复核冒充正式结案裁决"
+  }
+}
