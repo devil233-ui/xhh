@@ -23,11 +23,16 @@ import {
   GAMES, SEEN_TTL, TERMINAL, MESSAGES, COMMAND_REG,
   parseCommand, getCodes, getAutoCodes, getRoles, redeemCode,
 } from '../utils/redeemClient.js'
+import { getSrAuthkey } from '../utils/srAuthkey.js'
 
 /** 订阅表：hash，field = [bot, qq, game]，value = 订阅 JSON */
 const SUBS = 'xhh:ycdk:auto:subs'
 /** 已兑换状态：key = xhh:ycdk:seen:<game>:<uid>:<code> */
 const SEEN = 'xhh:ycdk:seen'
+/** 手动星铁兑换确认：key = xhh:ycdk:confirm:<bot>:<qq>:<群|private> */
+const CONFIRM = 'xhh:ycdk:confirm'
+/** 确认有效期（秒）：确认前不碰游戏 */
+const CONFIRM_TTL = 180
 /** 单账号锁 15 分钟，够跑完一轮；进程被杀也不会永久锁死 */
 const LOCK_TTL = 900
 /** 两次兑换之间的冷却，跨请求共享；短了会被判定频繁操作 */
@@ -101,7 +106,10 @@ export class redeemCodes extends plugin {
       dsc: '三游戏国服手动兑换与自动订阅',
       event: 'message',
       priority: pluginPriority('redeem', -100),
-      rule: [{ reg: COMMAND_REG, fnc: 'handle' }],
+      rule: [
+        { reg: COMMAND_REG, fnc: 'handle' },
+        { reg: '^#*\\s*确认兑换\\s*$', fnc: 'confirm' },
+      ],
     })
     this.task = {
       // 每 10 分钟一次，避开整点风控高峰
@@ -180,36 +188,94 @@ export class redeemCodes extends plugin {
           game: cmd.game,
         }
         await redis.hSet(SUBS, key, JSON.stringify(sub))
-        await reply(`已开启${game.name}自动兑换码，仅兑换官方前瞻直播码，每 10 分钟检查一次；结果发到${sub.group ? '本群' : '私聊'}`)
+        await reply(`已开启${game.name}自动兑换码，仅兑换官方前瞻直播码，每 10 分钟检查一次；结果发到${sub.group ? '本群' : '私聊'}${cmd.game === 'sr' ? '。星铁自动兑换会临时登录游戏，可能把正在玩的同账号顶下线' : ''}`)
         return true
       }
 
-      if (inflight.has(key)) {
-        await reply('兑换进行中，请稍后再试')
+      // 星铁走协议登录，会临时登录游戏（可能把正在玩的同账号顶下线）：手动先确认
+      if (cmd.game === 'sr') {
+        await redis.set(this.confirmKey(e), JSON.stringify({ game: cmd.game, codes: cmd.codes }), { EX: CONFIRM_TTL })
+        await reply('星铁兑换需要临时登录游戏，可能把正在玩的同账号顶下线。\n确认请回复「确认兑换」（3 分钟内有效）')
         return true
       }
-      inflight.add(key)
-      try {
-        let codes = cmd.codes
-        if (!codes) {
-          const list = await getCodes(cmd.game)
-          codes = list.map(x => x.code)
-        }
-        if (!codes.length) {
-          await reply('暂无近期收录的兑换码')
-          return true
-        }
-        await reply(`开始兑换${game.name}兑换码，请稍候`)
-        const results = await this.exchange({ game: cmd.game, qq: String(e.user_id), accounts, codes })
-        await this.report(reply, cmd.game, results)
-      } finally {
-        inflight.delete(key)
-      }
+
+      return await this.redeemNow(e, cmd.game, cmd.codes, reply)
     } catch (err) {
       logger.error(`[xhh][兑换码] 指令处理失败: ${err.message}`)
       await reply('兑换码操作失败，请稍后再试')
     }
     return true
+  }
+
+  /** 确认键：同一个人在同一会话（群/私聊）里的手动星铁兑换 */
+  confirmKey(e) {
+    return `${CONFIRM}:${String(e.self_id || e.bot?.uin || '')}:${String(e.user_id)}:${e.isGroup ? String(e.group_id) : 'private'}`
+  }
+
+  /** 「确认兑换」：执行刚才暂存的手动星铁兑换 */
+  async confirm(e) {
+    const key = this.confirmKey(e)
+    const raw = await redis.get(key)
+    if (!raw) return false
+    await redis.del(key)
+    const pending = safeParse(raw)
+    if (pending.game !== 'sr') return false
+    const reply = msg => e.reply(msg, quoteEnabled())
+    try {
+      return await this.redeemNow(e, pending.game, pending.codes, reply)
+    } catch (err) {
+      logger.error(`[xhh][兑换码] 指令处理失败: ${err.message}`)
+      await reply('兑换码操作失败，请稍后再试')
+      return true
+    }
+  }
+
+  /** 手动兑换：查账号、取码、执行并回报（星铁已在上一步完成确认） */
+  async redeemNow(e, game, codes, reply) {
+    const key = this.subKey(e, game)
+    const user = await this.userOf(e)
+    const accounts = user ? collectAccounts(user, game) : []
+    if (!accounts.length) {
+      await reply(`请先发送 #扫码登录 绑定${GAMES[game].name}账号后再试`)
+      return true
+    }
+    if (inflight.has(key)) {
+      await reply('兑换进行中，请稍后再试')
+      return true
+    }
+    inflight.add(key)
+    try {
+      let list = codes
+      if (!list) {
+        const rows = await getCodes(game)
+        list = rows.map(x => x.code)
+      }
+      if (!list.length) {
+        await reply('暂无近期收录的兑换码')
+        return true
+      }
+      await reply(`开始兑换${GAMES[game].name}兑换码，请稍候`)
+      const results = await this.exchange({ game, qq: String(e.user_id), accounts, codes: list })
+      await this.report(reply, game, results)
+    } finally {
+      inflight.delete(key)
+    }
+    return true
+  }
+
+  /** 星铁协议登录要用的 stoken 凭据（只读本地 Stoken 文件，不登录游戏）。 */
+  srCredential(qq, account) {
+    const { uid, ltuid } = account
+    for (const probe of [uid, ltuid]) {
+      const entry = findStokenEntry(qq, probe)
+      if (!entry) continue
+      const stuid = String(entry.stuid || entry.ltuid || cookiePart(entry.ck_stoken || '', 'stuid') || '')
+      if (stuid && stuid !== ltuid) continue
+      const stoken = String(entry.stoken || cookiePart(entry.ck_stoken || '', 'stoken') || '')
+      const mid = String(entry.mid || cookiePart(entry.ck_stoken || '', 'mid') || '')
+      if (stuid && stoken && mid) return { stuid, stoken, mid }
+    }
+    return null
   }
 
   /**
@@ -291,6 +357,27 @@ export class redeemCodes extends plugin {
           continue
         }
 
+        // 星铁改走协议兑换：先用不登录游戏的方式确认 stoken 凭据齐全，再换取 authkey
+        let auth = null
+        if (game === 'sr' && role.region === 'prod_gf_cn') {
+          const srCred = this.srCredential(qq, account)
+          if (!srCred) {
+            results.push(`${uid}：缺少星铁登录凭据，请发送 #扫码登录 重新绑定账号`)
+            for (const p of pending) {
+              await redis.set(p.stateKey, JSON.stringify({ attempts: (p.state.attempts || 0) + 1 }), { EX: SEEN_TTL })
+            }
+            continue
+          }
+          try {
+            const got = await getSrAuthkey({ ...srCred, uid, region: role.region, authAppid: 'apicdkey', logger })
+            auth = { authkey: got.authkey, version: got.version }
+          } catch (err) {
+            logger.warn(`[xhh][兑换码] 星铁 ${uid} 登录授权失败: ${err.message}`)
+            results.push(`${uid}：星铁登录授权失败（${err.message}）；本批兑换已暂停，避免重复登录`)
+            return results
+          }
+        }
+
         for (const { code, stateKey, state } of pending) {
           if (!enabled()) break
           if (subscription && await redis.hGet(SUBS, subscription.key) !== subscription.raw) break
@@ -305,7 +392,7 @@ export class redeemCodes extends plugin {
             if (await redis.get(lockKey) !== token || !enabled()) return results
             if (subscription && await redis.hGet(SUBS, subscription.key) !== subscription.raw) return results
             try {
-              result = await redeemCode(game, role, cred.ck, code)
+              result = await redeemCode(game, role, cred.ck, code, auth)
             } catch (err) {
               logger.warn(`[xhh][兑换码] ${game}/${uid}/${code} 请求失败: ${err.message}`)
               const message = err.code === 'REDEEM_GATEWAY' ? err.message : '兑换请求未完成，请稍后再试'

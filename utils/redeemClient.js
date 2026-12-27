@@ -301,6 +301,14 @@ const webHeaders = ck => ({
   'Accept-Language': 'zh-CN,zh;q=0.9',
 })
 
+// 协议兑换只认 authkey，不带 Cookie。
+const protocolHeaders = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36',
+  Referer: 'https://webstatic.mihoyo.com/',
+  Accept: 'application/json, text/plain, */*',
+  'Accept-Language': 'zh-CN,zh;q=0.9',
+}
+
 // 网关冷却在本进程的账号/手动/自动任务间共用，到期后恢复原优先级。
 const gatewayCooldowns = new Map()
 const exchangeHosts = g => [g.host, ...(g.fallbackHosts || [])]
@@ -318,7 +326,30 @@ function gatewayError(failures) {
   }
   return Object.assign(new Error(message), { code: 'REDEEM_GATEWAY', failures })
 }
-export async function redeemCode(game, role, ck, code) {
+/** 星铁协议兑换：authkey 由游戏登录会话签发，走 exchangeCdkey；网页 webExchangeCdkey 已全局限流 429。 */
+async function redeemSrByAuthkey(role, authkey, code, gameVersion) {
+  const host = GAMES.sr.fallbackHosts[0]
+  if ((gatewayCooldowns.get(host) || 0) > Date.now()) throw gatewayError([{ kind: 'http', status: 429 }])
+  const q = new URLSearchParams({
+    sign_type: '2', auth_appid: 'apicdkey', authkey_ver: '1',
+    cdkey: code, lang: 'zh-cn', device_type: 'pc',
+    game_version: gameVersion || 'CNPRODWin4.8.0', plat_type: 'pc',
+    game_biz: GAMES.sr.biz, authkey,
+  })
+  try {
+    const data = await requestJson(`${host}/common/apicdkey/api/exchangeCdkey?${q}`, { headers: protocolHeaders })
+    if (!Number.isFinite(data.retcode)) throw requestError('invalid', '兑换结果缺少数值 retcode')
+    globalThis.logger?.info?.(`[xhh][兑换码] ${role.game_uid}/${code} exchangeCdkey retcode=${data.retcode} message=${String(data.message || '').slice(0, 200)}`)
+    return { retcode: data.retcode, msg: MESSAGES[data.retcode] || '兑换失败，请稍后再试' }
+  } catch (error) {
+    if (error.status === 429) gatewayCooldowns.set(host, Date.now() + error.retryAfter)
+    globalThis.logger?.warn?.(`[xhh][兑换码] 星铁 ${host} exchangeCdkey 不可用：${error.message}`)
+    throw gatewayError([{ kind: error.kind || 'network', status: error.status }])
+  }
+}
+
+export async function redeemCode(game, role, ck, code, auth = null) {
+  if (game === 'sr' && auth?.authkey) return redeemSrByAuthkey(role, auth.authkey, code, auth.version)
   const g = GAMES[game]
   const q = new URLSearchParams({ uid: String(role.game_uid), region: role.region, cdkey: code, game_biz: g.biz, lang: 'zh-cn' })
   const failures = []

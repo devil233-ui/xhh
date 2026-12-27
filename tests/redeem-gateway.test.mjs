@@ -20,13 +20,16 @@ const SUBS = 'xhh:ycdk:auto:subs', SEEN = 'xhh:ycdk:seen'
 const primary = 'hkrpg-api.mihoyo.com', fallback = 'public-operation-hkrpg.mihoyo.com'
 function harness(responses = [], options = {}) {
   let now = 100000, enabled = true
-  const requests = [], waits = [], values = new Map(), hashes = new Map(), proxyCalls = []
+  const requests = [], waits = [], values = new Map(), hashes = new Map(), proxyCalls = [], authCalls = []
   const hash = key => { if (!hashes.has(key)) hashes.set(key, new Map()); return hashes.get(key) }
   const game = options.game || 'sr', biz = { gs: 'hk4e_cn', sr: 'hkrpg_cn', zzz: 'nap_cn' }[game]
+  const region = options.region || (game === 'sr' ? 'prod_gf_cn' : 'fixture_region')
+  const stokenEntry = options.stokenEntry !== undefined ? options.stokenEntry : { stuid: '101', stoken: 'fixture-stoken', mid: 'fixture-mid' }
+  const getSrAuthkey = options.getSrAuthkey || (async args => { authCalls.push(args); return { authkey: 'fixture-authkey', version: 'CNPRODWin4.8.0' } })
   const accounts = options.accounts || [{ uid: '100000001', ltuid: '101', ck: 'account_id=101;cookie_token=fixture;' }]
   const fetch = async (url, request) => {
     const u = new URL(url)
-    if (u.pathname.includes('getUserGameRoles')) return { ok: true, json: async () => ({ retcode: 0, data: { list: accounts.map(a => ({ game_biz: biz, game_uid: a.uid, region: 'fixture_region' })) } }) }
+    if (u.pathname.includes('getUserGameRoles')) return { ok: true, json: async () => ({ retcode: 0, data: { list: accounts.map(a => ({ game_biz: biz, game_uid: a.uid, region })) } }) }
     requests.push({ url: u, request }); options.onExchange?.(h)
     const r = responses.shift() ?? { retcode: 0 }
     if (r.throw) throw r.throw
@@ -44,14 +47,15 @@ function harness(responses = [], options = {}) {
     plugin: class { constructor(o) { Object.assign(this, o) } }, pluginPriority: (_k, value) => value,
     config: () => ({ redeem: enabled }), NoteUser: { create: async () => ({ mysUsers: {} }) },
     cookiePart: (s, k) => new RegExp('(?:^|;)\\s*' + k + '=([^;]+)').exec(s)?.[1] || '',
-    findStokenEntry: () => null, stokenToCookie: async () => '', logger: { info() {}, warn() {}, error() {} },
-    redis: { get: async k => values.get(k), set: async (k, v, o) => { if (o?.NX && values.has(k)) return null; values.set(k, v); return 'OK' },
+    findStokenEntry: () => stokenEntry, getSrAuthkey, stokenToCookie: async () => '',
+    logger: { info() {}, warn() {}, error() {} },
+    redis: { get: async k => values.get(k), set: async (k, v, o) => { if (o?.NX && values.has(k)) return null; values.set(k, v); return 'OK' }, del: async k => values.delete(k),
       eval: async (_, { keys, arguments: a }) => { if (values.get(keys[0]) === a[0]) values.delete(keys[0]) },
       hGet: async (k, f) => hash(k).get(f), hSet: async (k, f, v) => hash(k).set(f, v), hGetAll: async k => Object.fromEntries(hash(k)) },
   }, { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER })
   const api = vm.runInContext(source, context)
   const key = JSON.stringify(['bot', 'caller', game]), raw = JSON.stringify({ game, qq: 'caller', bot: 'bot' })
-  const h = { api, requests, proxyCalls, waits, values, accounts, game, advance: ms => now += ms,
+  const h = { api, requests, proxyCalls, waits, values, accounts, game, authCalls, advance: ms => now += ms,
     disable: () => enabled = false, unsubscribe: () => hash(SUBS).delete(key),
     loseLock: () => { for (const k of values.keys()) if (k.includes(':lock:')) values.set(k, 'another-owner') },
     direct: code => api.redeemCode(game, { game_uid: '100000001', region: 'fixture_region' }, 'cookie-fixture', code || 'CODEA'),
@@ -61,12 +65,48 @@ function harness(responses = [], options = {}) {
     } }
   return h
 }
-for (const game of ['gs', 'sr', 'zzz']) test('三游戏保留角色中文码网页请求头且禁止重定向 ' + game, async () => {
+for (const game of ['gs', 'zzz']) test('网页兑换保留角色中文码请求头且禁止重定向 ' + game, async () => {
   const h = harness([], { game }); assert.equal((await h.direct('中文CODE')).retcode, 0); assert.equal(h.requests.length, 1)
   const { url, request } = h.requests[0]
   assert.equal(url.searchParams.get('uid'), '100000001'); assert.equal(url.searchParams.get('region'), 'fixture_region')
   assert.equal(url.searchParams.get('cdkey'), '中文CODE'); assert.equal(request.headers.Cookie, 'cookie-fixture')
   assert.ok(request.headers['User-Agent']); assert.equal(request.redirect, 'error'); assert.ok(request.signal)
+})
+test('星铁改走协议兑换：authkey 提交且不带 Cookie', async () => {
+  const h = harness([], { game: 'sr' }); await h.exchange(['中文CODE'], true)
+  assert.equal(h.requests.length, 1); assert.equal(h.authCalls.length, 1)
+  const { url, request } = h.requests[0]
+  assert.equal(url.host, fallback); assert.equal(url.pathname, '/common/apicdkey/api/exchangeCdkey')
+  assert.equal(url.searchParams.get('authkey'), 'fixture-authkey'); assert.equal(url.searchParams.get('cdkey'), '中文CODE')
+  assert.equal(url.searchParams.get('game_biz'), 'hkrpg_cn'); assert.equal(url.searchParams.get('auth_appid'), 'apicdkey')
+  assert.equal(url.searchParams.get('game_version'), 'CNPRODWin4.8.0'); assert.equal(request.headers.Cookie, undefined)
+  assert.equal(h.authCalls[0].stoken, 'fixture-stoken'); assert.equal(h.authCalls[0].mid, 'fixture-mid')
+  assert.equal(h.authCalls[0].authAppid, 'apicdkey'); assert.equal(h.authCalls[0].uid, '100000001')
+})
+test('星铁缺 stoken 凭据时不登录游戏、不计次数并提示重绑', async () => {
+  const h = harness([], { game: 'sr', stokenEntry: null }); const lines = await h.exchange(['CODEA'], true)
+  assert.equal(h.authCalls.length, 0); assert.equal(h.requests.length, 0); assert.match(lines[0], /缺少星铁登录凭据/)
+  assert.equal([...h.values.keys()].filter(k => /:CODEA$/.test(k)).length, 1)
+})
+test('星铁获取授权失败时暂停本批且不计次数', async () => {
+  const h = harness([], { game: 'sr', getSrAuthkey: async () => { throw new Error('登录失败') } })
+  const lines = await h.exchange(['CODEA', 'CODEB'], true)
+  assert.equal(h.requests.length, 0); assert.equal(lines.length, 1); assert.match(lines[0], /星铁登录授权失败/)
+  assert.equal([...h.values.keys()].filter(k => /:CODE[AB]$/.test(k)).length, 0)
+  assert.equal([...h.values.keys()].some(k => k.includes(':lock:')), false)
+})
+test('原神/绝区零不触发星铁协议登录', async () => {
+  for (const game of ['gs', 'zzz']) { const h = harness([], { game }); await h.exchange(['CODEA'], true); assert.equal(h.authCalls.length, 0) }
+})
+test('星铁手动兑换需先确认，确认后才登录游戏', async () => {
+  const h = harness([], { game: 'sr' }); const replies = []
+  const user = { mysUsers: { '101': { uids: { sr: ['100000001'] }, ck: 'account_id=101;cookie_token=fixture;' } } }
+  const e = { msg: '*使用兑换码 CODEA', user_id: 'caller', self_id: 'bot', isGroup: false, user, reply: async m => replies.push(m) }
+  const inst = new h.api.redeemCodes()
+  await inst.handle(e)
+  assert.equal(h.authCalls.length, 0); assert.equal(h.requests.length, 0); assert.match(replies[0], /确认兑换/)
+  await inst.confirm({ ...e, msg: '确认兑换' })
+  assert.equal(h.authCalls.length, 1); assert.equal(h.requests.length, 1)
 })
 for (const retcode of [-2003, -2017, -2001, -1033, -1035, -100, -2016, 999]) test('业务结果不切换重兑 ' + retcode, async () => {
   const h = harness([{ retcode }]); assert.equal((await h.direct()).retcode, retcode); assert.equal(h.requests.length, 1); assert.equal(h.proxyCalls.length, 0)
@@ -92,11 +132,12 @@ for (const [r, message] of [[{ status: 503 }, /HTTP 503/], [{ jsonError: new Syn
 test('全网关故障暂停所有账号后续码，不计次数且解锁', async () => {
   const accounts = [{ uid: '100000001', ltuid: '101', ck: 'account_id=101;cookie_token=fixture;' }, { uid: '100000002', ltuid: '101', ck: 'account_id=101;cookie_token=fixture;' }]
   const h = harness([{ status: 429 }, { status: 429 }], { accounts }); const lines = await h.exchange()
-  assert.equal(h.requests.length, 2); assert.equal(lines.length, 1); assert.match(lines[0], /HTTP 429.*本批兑换已暂停/)
+  assert.equal(h.requests.length, 1); assert.equal(lines.length, 1); assert.match(lines[0], /HTTP 429.*本批兑换已暂停/)
   assert.equal([...h.values.keys()].filter(k => /:CODE[AB]$/.test(k)).length, 0); assert.equal([...h.values.keys()].some(k => k.includes(':lock:')), false)
 })
 test('网络失败不累计业务次数，下轮自动仍可成功', async () => {
   const h = harness([{ throw: new Error('reset') }, { throw: new Error('reset') }, { retcode: 0 }]); await h.exchange(['CODEA'], true); await h.exchange(['CODEA'], true)
+  await h.exchange(['CODEA'], true)
   assert.equal(h.requests.length, 3); const state = JSON.parse(h.values.get(`${SEEN}:sr:100000001:CODEA`)); assert.equal(state.done, true); assert.equal(state.attempts, 1)
 })
 test('旧纯网络失败恢复，已成功与业务失败上限保留', async () => {
