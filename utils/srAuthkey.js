@@ -74,14 +74,48 @@ function loadNative() {
 }
 
 /** 网关版本探测成功后，只持久化版本号，保留配置文件其他字段 */
-function persistNativeVersion(gameVersion, clientVersion) {
+function persistNativeVersion(gameVersion, clientVersion, dispatchSeed) {
   try {
     const file = path.join(ROOT, 'data', 'sr_authkey', 'native.json')
     let saved = {}
     try { saved = JSON.parse(fs.readFileSync(file, 'utf8')) || {} } catch { /* 首次写入 */ }
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(file, JSON.stringify({ ...saved, version: clientVersion, gameVersion }, null, 2))
+    const next = { ...saved, version: clientVersion, gameVersion }
+    if (dispatchSeed) next.dispatchSeed = dispatchSeed
+    fs.writeFileSync(file, JSON.stringify(next, null, 2))
   } catch { /* 写盘失败不影响本次登录 */ }
+}
+
+/** 解析星铁客户端自带的 BinaryVersion.bytes：客户端版本号 + dispatchSeed（seed 每个版本都不同） */
+function parseClientBuild(buf) {
+  const s = buf.toString('latin1')
+  const v = /CNPRODWin(\d+)\.(\d+)\.(\d+)/.exec(s)
+  if (!v) return null
+  const seed =
+    (/StartDesignData\0[\s\S]{0,4}?([0-9a-f]{10})/.exec(s) ||
+      /([0-9a-f]{10})\0.{0,1}\d{8}-/.exec(s) ||
+      [])[1]
+  if (!seed) return null
+  return {
+    version: `CNPRODWin${v[1]}.${v[2]}.${v[3]}`,
+    gameVersion: `${v[1]}.${v[2]}.${v[3]}`,
+    dispatchSeed: seed,
+  }
+}
+
+/** 从客户端文件读新版本配置：环境变量 XHH_SR_BINARY_VERSION，或 data/sr_authkey/BinaryVersion.bytes */
+function readClientBuild() {
+  const files = [
+    process.env.XHH_SR_BINARY_VERSION,
+    path.join(ROOT, 'data', 'sr_authkey', 'BinaryVersion.bytes'),
+  ].filter(Boolean)
+  for (const file of files) {
+    try {
+      const build = parseClientBuild(fs.readFileSync(file))
+      if (build) return { ...build, file }
+    } catch { /* 文件不存在或读失败：继续下一个候选 */ }
+  }
+  return null
 }
 
 /* ============================ protobuf / 密钥 ============================ */
@@ -1072,7 +1106,29 @@ async function runSrSession(opt, after) {
         }
       }
       if (!resolved) {
-        throw new Error(`星铁网关拒绝登录（${reason || '版本不匹配'}）：多半是停机维护，或客户端版本已远超内置配置`)
+        /* 网关拒绝多半是客户端已换版本：dispatchSeed 每版不同，只递增 game_version 没用。
+           客户端 BinaryVersion.bytes 里就带着新版本号与新 seed，读得到就直接换上来再试一次。 */
+        const build = readClientBuild()
+        if (build && (build.version !== config.version || build.dispatchSeed !== config.dispatchSeed)) {
+          step('检测到星铁客户端版本，正在刷新协议配置…')
+          config.version = build.version
+          config.gameVersion = build.gameVersion
+          config.dispatchSeed = build.dispatchSeed
+          persistNativeVersion(build.gameVersion, build.version, build.dispatchSeed)
+          log('info', `已从 ${build.file} 读取新版本 ${build.version}（seed ${build.dispatchSeed}）`, logger)
+          try {
+            resolved = resolveGatewayFields(await getProtoFields(buildGatewayReq(build.gameVersion)), config.gatewayFields)
+          } catch (err) {
+            log('warn', err.message, logger)
+          }
+        }
+        if (!resolved) {
+          throw new Error(
+            `星铁网关拒绝登录（${reason || '版本不匹配'}）：多半是客户端已更新。` +
+              `把新版客户端的 StarRail_Data/StreamingAssets/BinaryVersion.bytes 放到 data/sr_authkey/BinaryVersion.bytes` +
+              `（或设置环境变量 XHH_SR_BINARY_VERSION 指向该文件）后重试`,
+          )
+        }
       }
     }
     const { host, port, ec2bB64, dump } = resolved
@@ -1153,4 +1209,4 @@ export function clearSrAuthkeyCache() {
 }
 
 /* 供离线自测/调试使用 */
-export const __internals = { ec2b, pad, Mt64, encode, parse, number, string, bytes, sdkSign, buildLoginBody, SrConnection, loadNative }
+export const __internals = { ec2b, pad, Mt64, encode, parse, number, string, bytes, sdkSign, buildLoginBody, SrConnection, loadNative, parseClientBuild, readClientBuild }
