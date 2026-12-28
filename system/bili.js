@@ -1027,8 +1027,9 @@ class bili {
         let url = `https://api.bilibili.com/x/web-interface/archive/like?csrf=${csrf}&bvid=${bv}&like=${like}`;
         let n;
         if (e.msg.includes('投币')) {
-            n = await / \d + /.exec(e.msg);
-            if (!n) n = 2;
+            // 不写数字默认投1个，写2投2个（b站只接受1或2）
+            const m = /投币\s*([12])/.exec(e.msg);
+            n = m ? Number(m[1]) : 1;
             url = `https://api.bilibili.com/x/web-interface/coin/add?bvid=${bv}&multiply=${n}&select_like=1&csrf=${csrf}`;
             like = 3;
         }
