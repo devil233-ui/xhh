@@ -11,6 +11,10 @@
  */
 import crypto from 'node:crypto'
 import dgram from 'node:dgram'
+import fs from 'node:fs'
+import path from 'node:path'
+import zlib from 'node:zlib'
+import { fileURLToPath } from 'node:url'
 import { __internals } from './srAuthkey.js'
 
 const { encode, parse, ec2b, Mt64 } = __internals
@@ -94,6 +98,22 @@ const ITEM_STARLITTER = 221
 const ITEM_STARDUST = 222
 const ITEM_INTERTWINED = 223
 const ITEM_ACQUAINT = 224
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const CFG_FILE = path.join(ROOT, 'data', 'gs_authkey', 'config.json')
+
+/** 当前生效的版本串与 dispatch 参数；大版本更新时由 refreshGsConfig 自动刷新并写回缓存 */
+const cfg = {
+  version: VERSION,
+  clientVersion: CLIENT_VERSION,
+  dispatchSeed: DISPATCH_SEED,
+  dispatchKey: DISPATCH_KEY,
+  dispatchUrl: '',
+}
+try {
+  const saved = JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'))
+  for (const k of Object.keys(cfg)) if (typeof saved?.[k] === 'string' && saved[k]) cfg[k] = saved[k]
+} catch {}
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const xor = (buf, key) => {
@@ -204,10 +224,13 @@ export async function gsComboToken(cred, log = () => {}) {
   return { comboToken: g.data.combo_token, aid: stuid }
 }
 
-/** 区服发现：拿区服密钥（ec2b）、网关票据与网关地址 */
-async function queryCurRegion(aid) {
-  const key = crypto.createPrivateKey({ key: DISPATCH_KEY, passphrase: DISPATCH_SEED })
-  const url = `https://cngfdispatch.yuanshen.com/query_cur_region?version=${VERSION}&lang=2&platform=3&binary=1&time=482&channel_id=1&sub_channel_id=1&account_type=1&dispatchSeed=${DISPATCH_SEED}&key_id=4&aid=${aid}`
+/** 区服发现：拿区服密钥（ec2b）、网关票据、网关地址，以及客户端版本串要用的 R/S/D 号 */
+async function queryCurRegion(aid, conf = cfg) {
+  const key = crypto.createPrivateKey({ key: conf.dispatchKey, passphrase: conf.dispatchSeed })
+  const tpl = conf.dispatchUrl || `https://cngfdispatch.yuanshen.com/query_cur_region?version={1}&lang=2&platform=3&binary=1&time=482&channel_id=1&sub_channel_id=1&account_type=1&dispatchSeed={2}&key_id=4`
+  let url = tpl.replace('{1}', conf.version).replace('{2}', conf.dispatchSeed)
+  if (!/[?&]key_id=/.test(url)) url += '&key_id=4'
+  url += `&aid=${aid}`
   const res = await fetch(url, {
     headers: {
       'User-Agent': 'UnityPlayer/2017.4.30f1 (UnityWebRequest/1.0, libcurl/7.51.0-DEV)',
@@ -232,7 +255,132 @@ async function queryCurRegion(aid) {
   const host = ri.find(x => x.id === 1)?.bytes?.toString('utf8')
   const port = Number(ri.find(x => x.id === 2)?.number || 0)
   if (!csk || !ticket || !host || !port) throw new Error('原神区服信息缺少关键字段')
-  return { csk, ticket, host, port }
+  // 客户端版本串 = 版本_R资源版本_S静默数据版本_D数据版本，三处都在区服响应里
+  let clientVersion = ''
+  try {
+    const rv = ri.find(x => x.id === 22)?.bytes
+    const resVersion = rv ? Number(parse(rv).find(x => x.id === 1)?.number || 0) : 0
+    const dataVersion = Number(ri.find(x => x.id === 14)?.number || 0)
+    const silenceVersion = Number(ri.find(x => x.id === 18)?.number || 0)
+    if (resVersion && dataVersion && silenceVersion) clientVersion = `${conf.version}_R${resVersion}_S${silenceVersion}_D${dataVersion}`
+  } catch {}
+  return { csk, ticket, host, port, clientVersion }
+}
+
+/** Starward 静态资源：按版本给出 dispatch 种子与（加密的）私钥，比 Collapse 元数据更新得勤 */
+const STARWARD_CFG = 'https://starward-static.scighost.com/game-assets/genshin/cutscene/cutscene.zh-cn.json'
+
+async function starwardConfigs() {
+  const r = await fetch(STARWARD_CFG, { signal: AbortSignal.timeout(15000) })
+  if (!r.ok) throw new Error(`Starward 配置请求失败（HTTP ${r.status}）`)
+  const json = await r.json()
+  const d = json?.dispatch || {}
+  const ver = k => String(k).replace(/^CNRELWin/, '').split('.').map(Number)
+  return Object.keys(d)
+    .filter(k => k.startsWith('CNRELWin') && d[k]?.dispatchSeed && d[k]?.dispatcherKey)
+    .sort((a, b) => {
+      const x = ver(a), y = ver(b)
+      for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (y[i] || 0) - (x[i] || 0)
+      return 0
+    })
+    .map(k => ({ version: k, dispatchSeed: d[k].dispatchSeed, dispatchKey: d[k].dispatcherKey, dispatchUrl: '' }))
+}
+
+/** Collapse 启动器元数据：兜底来源（版本号沿用当前，只换种子与私钥） */
+const COLLAPSE_BASE = 'https://raw.githubusercontent.com/CollapseLauncher/CollapseLauncher-ReleaseRepo/main/metadata/v3/stable'
+const COLLAPSE_MAGIC = 7310310183885631299n
+
+function collapseUnwrap(raw, key, bitSize = 0) {
+  const flags = raw.readBigInt64LE(8)
+  const comp = Number(flags & 0xffn)
+  const enc = Number((flags >> 8n) & 0xffn)
+  let payload = raw.subarray(32)
+  if (enc) {
+    const chunks = []
+    for (let off = 0; off < payload.length; off += bitSize) {
+      chunks.push(crypto.privateDecrypt({ key, padding: crypto.constants.RSA_PKCS1_PADDING }, payload.subarray(off, off + bitSize)))
+    }
+    payload = Buffer.concat(chunks)
+  }
+  if (comp === 0) return payload
+  if (comp === 1) return zlib.brotliDecompressSync(payload)
+  throw new Error(`不支持的压缩方式（${comp}）`)
+}
+
+/** Collapse 给的是 XML 私钥，转成 PEM 才能和别处统一 */
+function xmlKeyToPem(xml) {
+  const get = t => (xml.match(new RegExp(`<${t}>(.*?)</${t}>`)) || [])[1]
+  const b64u = s => Buffer.from(s, 'base64').toString('base64url')
+  const jwk = {
+    kty: 'RSA', n: b64u(get('Modulus')), e: b64u(get('Exponent')), d: b64u(get('D')),
+    p: b64u(get('P')), q: b64u(get('Q')), dp: b64u(get('DP')), dq: b64u(get('DQ')), qi: b64u(get('InverseQ')),
+  }
+  return crypto.createPrivateKey({ key: jwk, format: 'jwk' }).export({ type: 'pkcs1', format: 'pem' })
+}
+
+async function collapseConfig() {
+  const get = async url => {
+    const r = await fetch(url, { signal: AbortSignal.timeout(15000) })
+    if (!r.ok) throw new Error(`启动器元数据请求失败（HTTP ${r.status}）`)
+    return r.json()
+  }
+  const master = await get(`${COLLAPSE_BASE}/config_master.json`)
+  const bitSize = Number(master.BitSize)
+  const rawKey = Buffer.from(master.Key, 'base64')
+  const isMagic = rawKey.length >= 32 && rawKey.readBigInt64LE(0) === COLLAPSE_MAGIC
+  const masterKey = crypto.createPrivateKey({ key: isMagic ? collapseUnwrap(rawKey) : rawKey, format: 'der', type: 'pkcs1' })
+  const stamp = await get(`${COLLAPSE_BASE}/stamp.json`)
+  const entry = stamp.find(x => x.GameName === 'Genshin Impact' && x.GameRegion === 'Mainland China' && x.MetadataType === 'PresetConfigV2')
+  if (!entry) throw new Error('启动器元数据里没有原神国服配置')
+  const json = await get(`${COLLAPSE_BASE}/${entry.MetadataPath}`)
+  const val = k => {
+    const v = json[k]
+    if (typeof v !== 'string') return v
+    if (v.startsWith('Q29sbGFwc2U')) return collapseUnwrap(Buffer.from(v, 'base64'), masterKey, bitSize).toString('utf8')
+    return v
+  }
+  let key = val('DispatcherKey')
+  if (typeof key === 'string' && key.trimStart().startsWith('<')) key = xmlKeyToPem(key)
+  return { dispatchUrl: val('GameDispatchURL'), dispatchSeed: val('ProtoDispatchKey'), dispatchKey: key }
+}
+
+/** 拉最新 dispatch 参数并探测可用版本；成功后写回 cfg 与缓存文件 */
+async function refreshGsConfig(aid, log = () => {}) {
+  const candidates = []
+  try {
+    candidates.push(...await starwardConfigs())
+  } catch (e) {
+    log(`读取 Starward 配置失败: ${e.message}`)
+  }
+  try {
+    const meta = await collapseConfig()
+    if (meta.dispatchSeed && meta.dispatchKey) {
+      candidates.push({ version: cfg.version, dispatchSeed: meta.dispatchSeed, dispatchKey: meta.dispatchKey, dispatchUrl: meta.dispatchUrl || '' })
+    }
+  } catch {}
+  for (const c of candidates) {
+    try {
+      const r = await queryCurRegion(aid, { ...cfg, ...c })
+      cfg.version = c.version
+      if (r.clientVersion) cfg.clientVersion = r.clientVersion
+      cfg.dispatchSeed = c.dispatchSeed
+      cfg.dispatchKey = c.dispatchKey
+      if (c.dispatchUrl) cfg.dispatchUrl = c.dispatchUrl
+      try {
+        fs.mkdirSync(path.dirname(CFG_FILE), { recursive: true })
+        fs.writeFileSync(CFG_FILE, JSON.stringify(cfg, null, 2))
+      } catch {}
+      log(`原神版本信息已同步到 ${cfg.version}`)
+      return true
+    } catch {}
+  }
+  return false
+}
+
+/** 这些错误说明版本/协议参数可能过期，值得刷新后重试一次 */
+function isVersionError(err) {
+  const m = String(err?.message || '')
+  return /原神区服|原神登录被拒绝|原神登录未返回会话密钥|原神登录成功但没有拿到余额数据|原神游戏网关连接超时/.test(m)
 }
 
 /** 读响应里的货币与物品（PlayerDataNotify / PlayerPropNotify / PlayerStoreNotify） */
@@ -273,7 +421,22 @@ export async function getGsBalance(opt) {
   if (!cred.stoken || !cred.mid || !cred.stuid) throw new Error('缺少原神登录凭据，请发送 #扫码登录 重新绑定')
 
   const { comboToken, aid } = await gsComboToken(cred, onStep)
-  const { csk, ticket, host, port } = await queryCurRegion(aid)
+  const run = () => loginAndRead({ comboToken, aid, uid, logger, onStep })
+  try {
+    return await run()
+  } catch (err) {
+    if (!isVersionError(err)) throw err
+    // 版本或 dispatch 参数可能已过期：自动同步一次再重试
+    onStep('原神版本信息可能已更新，正在自动同步…')
+    let ok = false
+    try { ok = await refreshGsConfig(aid, onStep) } catch (e) { logger.warn(`[xhh][原神余额] 自动同步版本失败: ${e.message}`) }
+    if (!ok) throw err
+    return await run()
+  }
+}
+
+async function loginAndRead({ comboToken, aid, uid, logger, onStep }) {
+  const { csk, ticket, host, port, clientVersion } = await queryCurRegion(aid)
   onStep(`区服网关 ${host}:${port}`)
   const key0 = ec2b(csk)
   const clientKey = crypto.createPrivateKey(CLIENT_KEY)
@@ -375,13 +538,13 @@ export async function getGsBalance(opt) {
   for (let a = 0; a < 6 && !convReady; a++) { sock.send(hs, port, host); await sleep(700) }
   if (!convReady) { sock.close(); throw new Error('原神游戏网关连接超时') }
 
-  const tokenBody = encode(2, String(aid), 6, 1, 8, 1, 9, 1, 12, 3, 15, comboToken, 282, 'csc', 340, 2, 892, 4, 1241, 1, 1256, 2, 1333, CLIENT_RAND_KEY, 1694, ticket, 1729, VERSION)
+  const tokenBody = encode(2, String(aid), 6, 1, 8, 1, 9, 1, 12, 3, 15, comboToken, 282, 'csc', 340, 2, 892, 4, 1241, 1, 1256, 2, 1333, CLIENT_RAND_KEY, 1694, ticket, 1729, cfg.version)
   sendSeg(81, 0, 0, 0, xor(frame(9973, 1, Date.now(), tokenBody), key0))
   for (let i = 0; i < 40 && !sessionKey; i++) await sleep(200)
   if (!sessionKey) { sock.close(); throw new Error('原神登录未返回会话密钥') }
 
   const body = Buffer.from(LOGIN_TEMPLATE)
-  const hash = crypto.createHash('sha1').update(CLIENT_VERSION + r362 + 'mhy2020', 'ascii').digest('base64')
+  const hash = crypto.createHash('sha1').update((clientVersion || cfg.clientVersion || CLIENT_VERSION) + r362 + 'mhy2020', 'ascii').digest('base64')
   const oldHash = Buffer.from('Q/WqK1PYs5Oj6QGNyXLd+OHvq4I=')
   const oldToken = 'v2_0000000000000000000000000000000000000000'
   const hi0 = body.indexOf(oldHash); if (hi0 >= 0) Buffer.from(hash).copy(body, hi0)
@@ -405,3 +568,6 @@ export async function getGsBalance(opt) {
   }
   return res
 }
+
+/** 供自测/排查用的内部入口 */
+export const __gsInternals = { cfg, collapseConfig, starwardConfigs, queryCurRegion, refreshGsConfig }
