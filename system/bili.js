@@ -20,8 +20,15 @@ let path = './plugins/xhh/config/config.yaml';
 let path_ = './plugins/xhh/config/bili_group.yaml';
 let headers = {
     Accept: 'application/json, text/plain, */*',
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
     Referer: 'https://www.bilibili.com/',
+    // 浏览器会一并发出的客户端提示与跨站请求头，补齐后请求更像网页端（B站风控会看这一组）
+    'Sec-Ch-Ua': '"Not_A Brand";v="99", "Chromium";v="142", "Google Chrome";v="142"',
+    'Sec-Ch-Ua-Mobile': '?0',
+    'Sec-Ch-Ua-Platform': '"Windows"',
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Site': 'same-site',
 };
 
 let Download = false;
@@ -1017,20 +1024,53 @@ class bili {
 
     //给视频点赞,取消点赞,投币,收藏
     async dz(e, bv, re, reply = true) {
-        headers = await this.getHeaders();
-        if (!headers) return false;
-        headers.Accept = 'application/x-www-form-urlencoded';
+        const base = await this.getHeaders();
+        if (!base) return false;
+        // 点赞/投币/收藏这类写操作风控更严：按网页端表单提交的样子补上 Origin，用副本，不污染共用的 headers
+        const formHeaders = {
+            ...base,
+            Accept: 'application/x-www-form-urlencoded',
+            Origin: 'https://www.bilibili.com',
+        };
         let ck = await this.getck();
         let csrf = ck.match('bili_jct=([\\w]+);')[1];
         let like = 1; //默认是点赞
         if (e.msg == '取消点赞') like = 2;
         let url = `https://api.bilibili.com/x/web-interface/archive/like?csrf=${csrf}&bvid=${bv}&like=${like}`;
         let n;
+        let body;
+        let reqHeaders = formHeaders;
         if (e.msg.includes('投币')) {
             // 不写数字默认投1个，写2投2个（b站只接受1或2）
             const m = /投币\s*([12])/.exec(e.msg);
             n = m ? Number(m[1]) : 1;
-            url = `https://api.bilibili.com/x/web-interface/coin/add?bvid=${bv}&multiply=${n}&select_like=1&csrf=${csrf}`;
+            // 投币走网页端同款表单：参数放 body（用 aid 不用 bvid），带网页端那组 query 与请求头，
+            // 否则 B 站风控会直接回 -403 账号异常（浏览器抓包对照实测）
+            const aid = (await this.sp_(bv)).aid; //bv号转成aid
+            const locale = JSON.stringify({ c_locale: { language: 'zh', script: 'Hans' }, always_translate: false });
+            const device = JSON.stringify({ platform: 'web', device: 'pc', spmid: '333.788', mobi_app: 'web_cn' });
+            url = `https://api.bilibili.com/x/web-interface/coin/add?x-bili-locale-json=${encodeURIComponent(locale)}&x-bili-device-req-json=${encodeURIComponent(device)}`;
+            body = new URLSearchParams({
+                aid,
+                multiply: String(n),
+                select_like: '1',
+                cross_domain: 'true',
+                from_spmid: '',
+                spmid: '333.788.0.0',
+                statistics: JSON.stringify({ appId: 100, platform: 5 }),
+                eab_x: '1',
+                ramval: '262',
+                source: 'web_normal',
+                ga: '1',
+                csrf,
+            }).toString();
+            reqHeaders = {
+                ...formHeaders,
+                Accept: '*/*',
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+                Referer: `https://www.bilibili.com/video/${bv}/`,
+            };
             like = 3;
         }
         if (e.msg.includes('收藏')) {
@@ -1050,7 +1090,8 @@ class bili {
         }
         let res = await fetch(url, {
             method: 'post',
-            headers
+            headers: reqHeaders,
+            body
         }).then(res =>
             res.json()
         );
@@ -1082,8 +1123,14 @@ class bili {
         // }
         // }
         if ([-111, -101, -403].includes(res.code)) {
-            if (reply) e.reply('b站ck可能过期，请重新登录或刷新ck');
-            else logger.error('b站ck可能过期，请重新登录或刷新ck')
+            logger.error(`[bili]请求被拒 code=${res.code} message=${res.message} like=${like} bvid=${bv}`);
+            const tip = res.code == -101
+                ? 'b站ck可能过期，请重新登录或刷新ck'
+                : res.code == -111
+                    ? 'b站CSRF校验失败，请重新登录或刷新ck'
+                    : `b站拒绝了这次操作：${res.message || '访问权限不足'}`;
+            if (reply) e.reply(tip);
+            else logger.error(tip)
             return
         }
         if (res.code != 0) return logger.error('code:' + res.code, res.message);
