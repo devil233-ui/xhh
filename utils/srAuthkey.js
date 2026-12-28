@@ -288,6 +288,18 @@ HANDSHAKE.writeInt32BE(-1, 16)
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
+/** PlayerLoginScRsp.basic_info(9) → 昵称/等级/星琼等 */
+function basicInfoOf(fields) {
+  const field = fields.find(x => x.id === 9 && x.wire === 2)
+  if (!field) return null
+  let sub
+  try { sub = parse(field.bytes) } catch { return null }
+  const num = id => { try { return Number(number(sub, id)) } catch { return 0 } }
+  let nickname = ''
+  try { nickname = string(sub, 1) } catch { /* ignore */ }
+  return { nickname, level: num(2), hcoin: num(6), mcoin: num(5), scoin: num(7) }
+}
+
 class SrConnection {
   constructor(host, port, padBytes) {
     this.conv = 0
@@ -515,8 +527,29 @@ class SrConnection {
       const safeDetail = String(detail || '').replace(/[\r\n\t]/g, ' ').slice(0, 120)
       throw new Error(`星铁游戏登录被拒绝（retcode=${retcode}${safeDetail ? `：${safeDetail}` : ''}）`)
     }
+    this.basicInfo = basicInfoOf(login)
     await this.request(25, Buffer.alloc(0), 48)
     return uid.toString()
+  }
+
+  /** 读背包里的星轨通票（101）、星轨专票（102）、未熄的星芒（252）、未熄的余烬（251）数量 */
+  async bag() {
+    const resp = await this.request(583, Buffer.alloc(0), 554, 10000)
+    const retcode = resp.some(field => field.id === 14) ? number(resp, 14) : 0n
+    if (retcode !== 0n) throw new Error(`星铁背包读取失败（retcode=${retcode}）`)
+    const count = tid => {
+      let n = 0
+      for (const field of resp) {
+        if (field.id !== 11 || field.wire !== 2) continue
+        let sub
+        try { sub = parse(field.bytes) } catch { continue }
+        try {
+          if (Number(number(sub, 2)) === tid) n += Number(number(sub, 8))
+        } catch { /* 该条缺字段，跳过 */ }
+      }
+      return n
+    }
+    return { pass: count(101), specialPass: count(102), starLight: count(252), embers: count(251) }
   }
 
   async authkey(appid = 'webview_gacha') {
@@ -744,6 +777,41 @@ function log(level, msg, logger) {
  * @returns {Promise<{authkey: string, uid: string, version: string, cached?: boolean}>}
  */
 export async function getSrAuthkey(opt = {}) {
+  const uid = String(opt.uid || '')
+  const aid = String(opt.stuid || '')
+  const cacheKey = `${aid}:${uid}`
+  const hit = cache.get(cacheKey)
+  if (hit && Date.now() - hit.at < CACHE_TTL) return { authkey: hit.authkey, uid, cached: true, version: hit.version }
+  const res = await runSrSession(opt, async (conn, config) => {
+    const authkey = await conn.authkey(opt.authAppid || 'webview_gacha')
+    return { authkey, version: config.version }
+  })
+  cache.set(cacheKey, { authkey: res.authkey, at: Date.now(), version: res.version })
+  log('info', `已获取 ${uid} 的 authkey（${res.authkey.length} 字符）`, opt.logger)
+  return { authkey: res.authkey, uid, version: res.version }
+}
+
+/**
+ * 查询星铁余额：星琼 + 古老梦华 + 星轨通票 + 星轨专票 + 未熄的星芒 + 未熄的余烬。
+ * 会临时登录游戏，可能把正在玩的同账号顶下线。
+ */
+export async function getSrBalance(opt = {}) {
+  const res = await runSrSession(opt, async conn => {
+    const info = conn.basicInfo || {}
+    const bag = await conn.bag()
+    return {
+      jade: Number(info.hcoin || 0),
+      shard: Number(info.mcoin || 0),
+      pass: bag.pass,
+      specialPass: bag.specialPass,
+      starLight: bag.starLight,
+      embers: bag.embers,
+    }
+  })
+  return { uid: String(opt.uid || ''), version: res.version, ...res }
+}
+
+async function runSrSession(opt, after) {
   const { stoken, stuid, mid, logger, onStep } = opt
   const uid = String(opt.uid || '')
   const region = String(opt.region || (/^5/.test(uid) ? 'prod_qd_cn' : 'prod_gf_cn'))
@@ -760,9 +828,6 @@ export async function getSrAuthkey(opt = {}) {
   if (region !== 'prod_gf_cn') throw new Error('星铁协议登录仅支持国服官服（prod_gf_cn）')
 
   const cacheKey = `${aid}:${uid}`
-  const hit = cache.get(cacheKey)
-  if (hit && Date.now() - hit.at < CACHE_TTL) return { authkey: hit.authkey, uid, cached: true, version: hit.version }
-
   if (busy.has(cacheKey)) throw new Error('这个账号正在获取星铁授权，请等待完成')
   const last = lastRun.get(cacheKey) || 0
   if (Date.now() - last < COOLDOWN) {
@@ -1023,10 +1088,8 @@ export async function getSrAuthkey(opt = {}) {
       await conn.open()
       const loginUid = await conn.login(aid, comboToken, loginBody)
       if (loginUid !== String(uid)) throw new Error('星铁登录 UID 与所选角色不匹配，已停止本次登录')
-      const authkey = await conn.authkey(opt.authAppid || 'webview_gacha')
-      cache.set(cacheKey, { authkey, at: Date.now(), version: config.version })
-      log('info', `已获取 ${uid} 的 authkey（${authkey.length} 字符）`, logger)
-      return { authkey, uid, version: config.version }
+      const result = await after(conn, config)
+      return { ...(result || {}), version: config.version }
     } finally {
       conn.close()
     }
