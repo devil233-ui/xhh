@@ -93,6 +93,7 @@
 - 指令：`#星琼余额`（也认 `#星铁余额`/`#崩铁余额`）→ 回确认提示（`xhh:balance:confirm:<bot>:<qq>:<群|私聊>`，120 秒）→ 回复 `确认查询` 才登录并回余额。未绑账号提示先 `#扫码登录`；B服账号暂不支持协议登录；缺 stoken 只提示重绑。
 - 原神原石余额（2026-12-28 打通）：`utils/gsAuthkey.js` 的 `getGsBalance` 走官方协议登录——用 stoken 走 hk4e SDK 扫码链路换 combo_token → `cngfdispatch.yuanshen.com/query_cur_region`（带 `aid`，CN dispatch 私钥解 content，拿 ec2b 密钥/网关票据/网关地址）→ KCP 握手 → `GetPlayerTokenReq`（opcode 9973）→ 会话密钥 → `PlayerLoginReq`（27993）→ 读 `PlayerDataNotify`(28404) 的 prop_map（10015 原石、10025 创世结晶）与 `PlayerStoreNotify`(28546) 的 item_list（223 纠缠之缘、224 相遇之缘、221 无主的星辉、222 无主的星尘）。`#原石余额` 同星铁一样先回确认提示再登录。
 - 原神协议常量绑版本：`VERSION`/`CLIENT_VERSION`/`DISPATCH_SEED`/`DISPATCH_KEY`（加密私钥，口令=dispatchSeed）/`CLIENT_KEY`（解 253 字段）/`CLIENT_SEED` 与 `CLIENT_RAND_KEY`（crk，官方客户端固定值）/`LOGIN_TEMPLATE`（PlayerLoginReq 模板，登录时替换 token 与版本哈希）都在 `utils/gsAuthkey.js` 头部；大版本更新要同步。GetPlayerTokenReq 里带 `aid` 才不被拒（缺了回 43），`client_rand_key` 用官方抓包值、不能自己重加密（重加密回 -1）。
+- 原神 KCP 收包（2026-12-28 修，别改回去）：`PlayerStoreNotify` 有 18 万字节、上百片，必须按 `sn` 顺序从 `nextSn` 起用 `frg` 连续拼片，**不能看到 `frg=0` 就当整条消息**（尾片先到会被误当完整包，解析失败被吞 → 物品列表为空 → 纠缠之缘/相遇之缘/无主的星辉全 0，而属性通知单片正常所以原石/创世结晶不受影响）。ACK(cmd 82) 的 `una` 必须填「下一个期望的 sn」（`nextSn`），填 `sn+1` 会把乱序时还没收到的分片一起确认掉，服务端不再重传、重组永久卡住。
 - 测试：`node --test tests/balance.test.mjs`（6 项，stub 掉登录）。星铁 live 实测曾用 uid 105411991 返回 `{jade:1946, pass:3, specialPass:31}`；原神 live 用小号 298099989（uid 310907792）实测 `{primogems:8266, crystals:0, intertwined:11, acquaint:14, starglitter:0, stardust:135}`（2026-12-28）。
 
 ## 扫码登录（apps/user.js 的 sm()，2026-11-20 起走 app 端端点）

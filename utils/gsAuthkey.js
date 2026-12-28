@@ -314,6 +314,36 @@ export async function getGsBalance(opt) {
     }
   }
 
+  const deliver = buf => {
+    const d0 = xor(buf, key0)
+    let t = null
+    if (buf.length > 2 && d0.readUInt16BE(0) === 0x4567) t = d0
+    else if (sessionKey) {
+      const d1 = xor(buf, sessionKey)
+      if (d1.length > 2 && d1.readUInt16BE(0) === 0x4567) t = d1
+    }
+    if (!t) return
+    try { handle(t) } catch (err) { logger.warn(`[xhh][原神余额] 解析响应失败: ${err.message}`) }
+  }
+
+  // KCP 按 sn 顺序投递：一条消息由 sn 连续的 frg+1 个分片组成。必须从 nextSn 起按顺序拼，
+  // 不能看到 frg=0 就当整条消息（背包通知上百片，尾片可能先到）。
+  let nextSn = 0
+  const drain = () => {
+    for (;;) {
+      const s0 = pending.get(nextSn)
+      if (!s0) break
+      const need = s0.frg
+      let ok = true
+      for (let i = 1; i <= need; i++) if (!pending.has(nextSn + i)) { ok = false; break }
+      if (!ok) break
+      const parts = []
+      for (let i = 0; i <= need; i++) { parts.push(pending.get(nextSn + i).data); pending.delete(nextSn + i) }
+      nextSn += need + 1
+      deliver(Buffer.concat(parts))
+    }
+  }
+
   sock.on('message', msg => {
     if (!convReady) {
       if (msg.length === 20 && msg.readInt32BE(0) === 325) {
@@ -327,29 +357,13 @@ export async function getGsBalance(opt) {
       if (off + 32 + len > msg.length) break
       if (cmd === 81) {
         const data = Buffer.from(msg.subarray(off + 32, off + 32 + len))
-        sendSeg(82, 0, sn, sn + 1, Buffer.alloc(0))
-        pending.set(sn, { frg, data })
-        // 一条 KCP 消息由 sn 连续的 frg+1 个分片组成，齐了再解密
-        for (const [startSn, seg0] of pending) {
-          let ok = true
-          for (let i = 1; i <= seg0.frg; i++) if (!pending.has(startSn + i)) { ok = false; break }
-          if (!ok) continue
-          const parts = [seg0.data]
-          for (let i = 1; i <= seg0.frg; i++) parts.push(pending.get(startSn + i).data)
-          for (let i = 0; i <= seg0.frg; i++) pending.delete(startSn + i)
-          const buf = Buffer.concat(parts)
-          const d0 = xor(buf, key0)
-          let t = null
-          if (buf.length > 2 && d0.readUInt16BE(0) === 0x4567) t = d0
-          else if (sessionKey) {
-            const d1 = xor(buf, sessionKey)
-            if (d1.length > 2 && d1.readUInt16BE(0) === 0x4567) t = d1
-          }
-          if (t) {
-            try { handle(t) } catch (err) { logger.warn(`[xhh][原神余额] 解析响应失败: ${err.message}`) }
-          }
-          break
+        // 重传/重复的旧分片已经处理过了，不能再算一次
+        if (sn >= nextSn) {
+          pending.set(sn, { frg, data })
+          drain()
         }
+        // ACK 的 una 是「下一个期望的 sn」：乱序到达时如果填 sn+1，等于把中间没收到的分片也确认掉，服务端就不会重传
+        sendSeg(82, 0, sn, nextSn, Buffer.alloc(0))
       }
       off += 32 + (cmd === 81 ? len : 0)
     }
