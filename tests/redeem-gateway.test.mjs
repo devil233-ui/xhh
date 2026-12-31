@@ -195,11 +195,11 @@ test('本机真实CONNECT黑洞按预算取消且回收连接', { timeout: 2500 
   } finally { for (const socket of sockets) socket.destroy(); await new Promise(resolve => server.close(resolve)) }
 })
 
-test('星布谷地：& 前缀与名字都能触发，网页兑换走 hyg-sdk', async () => {
+test('星布谷地：社区前缀 p/planet/#星布谷地等都能触发，网页兑换走 hyg-sdk', async () => {
   const h = harness([], { game: 'xbgd' })
-  const c = h.api.parseCommand('&使用兑换码 ABC123')
+  const c = h.api.parseCommand('p使用兑换码 ABC123')
   assert.equal(c.game, 'xbgd'); assert.equal(c.action, 'redeem'); assert.deepEqual([...c.codes], ['ABC123'])
-  assert.equal(h.api.parseCommand('#星布谷地使用兑换码 ABC123').game, 'xbgd')
+  for (const t of ['P使用兑换码 ABC123','planet使用兑换码 ABC123','#星布谷地使用兑换码 ABC123','#星布使用兑换码 ABC123','#杏鲍菇使用兑换码 ABC123']) assert.equal(h.api.parseCommand(t).game, 'xbgd')
   assert.equal(h.api.parseCommand('*使用兑换码 ABC123').game, 'sr')
   const r = await h.direct('ABC123')
   assert.equal(r.retcode, 0)
@@ -210,7 +210,7 @@ test('星布谷地：& 前缀与名字都能触发，网页兑换走 hyg-sdk', a
 test('星布谷地账号在 mysUsers 没有 uid 时用 ck 现查角色', async () => {
   const h = harness([], { game: 'xbgd' }); const replies = []
   const user = { mysUsers: { '101': { uids: { gs: ['777'], sr: ['888'] }, ck: 'account_id=101;cookie_token=fixture;' } } }
-  const e = { msg: '&使用兑换码 ABC123', user_id: 'caller', self_id: 'bot', isGroup: false, user, reply: async m => replies.push(m) }
+  const e = { msg: 'p使用兑换码 ABC123', user_id: 'caller', self_id: 'bot', isGroup: false, user, reply: async m => replies.push(m) }
   await new h.api.redeemCodes().handle(e)
   assert.equal(h.requests.length, 1)
   assert.ok(replies.some(m => /兑换结果/.test(m) && /100000001/.test(m)))
@@ -218,7 +218,7 @@ test('星布谷地账号在 mysUsers 没有 uid 时用 ck 现查角色', async (
 test('星布谷地没有官方前瞻码源，开启自动兑换会被提示', async () => {
   const h = harness([], { game: 'xbgd' }); const replies = []
   const user = { mysUsers: { '101': { uids: {}, ck: 'account_id=101;cookie_token=fixture;' } } }
-  const e = { msg: '&自动兑换码开启', user_id: 'caller', self_id: 'bot', isGroup: false, user, reply: async m => replies.push(m) }
+  const e = { msg: 'p自动兑换码开启', user_id: 'caller', self_id: 'bot', isGroup: false, user, reply: async m => replies.push(m) }
   await new h.api.redeemCodes().handle(e)
   assert.match(replies[0] || '', /自动兑换/)
   assert.equal(h.requests.length, 0)

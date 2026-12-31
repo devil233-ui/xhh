@@ -164,7 +164,7 @@ export class redeemCodes extends plugin {
     const cmd = parseCommand(e.msg)
     if (!cmd) return false
     const game = GAMES[cmd.game]
-    const prefix = ({ gs: '#', sr: '*', zzz: '%', xbgd: '&' })[cmd.game]
+    const prefix = ({ gs: '#', sr: '*', zzz: '%', xbgd: 'p' })[cmd.game]
     const reply = msg => e.reply(msg, quoteEnabled())
     try {
       const key = this.subKey(e, cmd.game)
@@ -190,7 +190,7 @@ export class redeemCodes extends plugin {
           `${prefix}使用兑换码：兑换近期收录的码`,
           `${prefix}使用兑换码 兑换码：使用指定的码，多个码用空格分隔，最多 20 个`,
           `${prefix}自动兑换码开启 / ${prefix}自动兑换码关闭 / ${prefix}自动兑换码状态`,
-          `四游戏通用：#原神使用兑换码 / #星铁使用兑换码 / #绝区零使用兑换码 / #星布谷地使用兑换码（星布谷地也可用 & 前缀）`,
+          `四游戏通用：#原神使用兑换码 / #星铁使用兑换码 / #绝区零使用兑换码 / #星布谷地使用兑换码（星布谷地还可用 p / planet 前缀）`,
         ].join('\n'))
         return true
       }

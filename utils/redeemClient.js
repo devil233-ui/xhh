@@ -47,18 +47,21 @@ export const MESSAGES = {
   '-100': '请发送 #扫码登录 后再试',
 }
 
+/** 星布谷地前缀对齐社区插件 Petitopia/Planet-Plugin 的 rulePrefix：p / P / planet（大小写） / #星布谷地 / #星布 / #杏鲍菇 */
+const XBGD_PREFIX = '(?:[pP](?![A-Za-z])|[pP][lL][aA][nN][eE][tT](?![A-Za-z])|#?(?:星布谷地|星布|杏鲍菇))'
 /**
  * #使用兑换码 / *使用兑换码 / %使用兑换码
  * #原神使用兑换码 …（TRSS loader 会把 *x/%x 改写成 #星铁x/#绝区零x，见项目 AGENTS.md）
  */
-export const COMMAND_REG = '^\\s*([#*%&])(?:(原神|星铁|绝区零|星布谷地))?(使用兑换码|兑换码使用|自动兑换码)([\\s\\S]*)$'
+export const COMMAND_REG = `^\\s*(?:([#*%])(?:(原神|星铁|绝区零))?|(${XBGD_PREFIX}))(使用兑换码|兑换码使用|自动兑换码)([\\s\\S]*)$`
 
 export function parseCommand(msg) {
   const m = String(msg || '').match(new RegExp(COMMAND_REG))
   if (!m) return null
-  const game = ({ 原神: 'gs', 星铁: 'sr', 绝区零: 'zzz', 星布谷地: 'xbgd' })[m[2]] || ({ '#': 'gs', '*': 'sr', '%': 'zzz', '&': 'xbgd' })[m[1]]
-  const arg = m[4].trim()
-  if (m[3] === '自动兑换码') {
+  const game = ({ 原神: 'gs', 星铁: 'sr', 绝区零: 'zzz' })[m[2]] || ({ '#': 'gs', '*': 'sr', '%': 'zzz' })[m[1]] || (m[3] ? 'xbgd' : '')
+  if (!game) return null
+  const arg = m[5].trim()
+  if (m[4] === '自动兑换码') {
     const action = !arg || arg === '开启' ? 'on' : arg === '关闭' ? 'off' : arg === '状态' ? 'status' : 'usage'
     return { game, action }
   }
