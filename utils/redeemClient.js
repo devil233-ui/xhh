@@ -18,6 +18,8 @@ export const GAMES = {
   gs: { biz: 'hk4e_cn', host: 'https://hk4e-api.mihoyo.com', name: '原神', source: 'genshin', official: '75276539', gid: 2 },
   sr: { biz: 'hkrpg_cn', host: 'https://hkrpg-api.mihoyo.com', fallbackHosts: ['https://public-operation-hkrpg.mihoyo.com'], name: '星铁', source: 'hsr', official: '80823548', gid: 6 },
   zzz: { biz: 'nap_cn', host: 'https://public-operation-nap.mihoyo.com', name: '绝区零', source: 'zzz', official: '152039148', gid: 8 },
+  // 星布谷地只有网页兑换接口，没有官方前瞻直播码源（official 留空 → 自动兑换不下发码）
+  xbgd: { biz: 'hyg_cn', host: 'https://hyg-sdk.mihoyo.com', name: '星布谷地', source: 'xbgd', official: '', gid: 10 },
 }
 
 /** 兑换码状态保留 7 天：足够覆盖一个版本的码，又不会把 redis 撑大 */
@@ -49,12 +51,12 @@ export const MESSAGES = {
  * #使用兑换码 / *使用兑换码 / %使用兑换码
  * #原神使用兑换码 …（TRSS loader 会把 *x/%x 改写成 #星铁x/#绝区零x，见项目 AGENTS.md）
  */
-export const COMMAND_REG = '^\\s*([#*%])(?:(原神|星铁|绝区零))?(使用兑换码|兑换码使用|自动兑换码)([\\s\\S]*)$'
+export const COMMAND_REG = '^\\s*([#*%&])(?:(原神|星铁|绝区零|星布谷地))?(使用兑换码|兑换码使用|自动兑换码)([\\s\\S]*)$'
 
 export function parseCommand(msg) {
   const m = String(msg || '').match(new RegExp(COMMAND_REG))
   if (!m) return null
-  const game = ({ 原神: 'gs', 星铁: 'sr', 绝区零: 'zzz' })[m[2]] || ({ '#': 'gs', '*': 'sr', '%': 'zzz' })[m[1]]
+  const game = ({ 原神: 'gs', 星铁: 'sr', 绝区零: 'zzz', 星布谷地: 'xbgd' })[m[2]] || ({ '#': 'gs', '*': 'sr', '%': 'zzz', '&': 'xbgd' })[m[1]]
   const arg = m[4].trim()
   if (m[3] === '自动兑换码') {
     const action = !arg || arg === '开启' ? 'on' : arg === '关闭' ? 'off' : arg === '状态' ? 'status' : 'usage'
@@ -236,6 +238,7 @@ function cached(key, fn) {
  */
 async function official(game) {
   const g = GAMES[game]
+  if (!g?.official) return []
   const posts = check(await requestJson(`https://bbs-api.mihoyo.com/painter/api/user_instant/list?offset=0&size=20&uid=${g.official}`))
   if (!Array.isArray(posts?.list)) throw new Error('官方帖子结构异常')
   const now = Math.floor(Date.now() / 1000)

@@ -99,6 +99,28 @@ function collectAccounts(user, game) {
   return [...accounts.values()]
 }
 
+/**
+ * 星布谷地：喵喵的账号模型还不认识这个游戏，mysUsers.uids 里没有它的 uid，
+ * 只能拿该通行证的 ck 现场查一次角色列表。查不到就当作未绑定。
+ */
+async function collectXbgdAccounts(user) {
+  const accounts = []
+  for (const [ltuid, mys] of Object.entries(user?.mysUsers || {})) {
+    const ck = mys?.ck || ''
+    if (!ck) continue
+    try {
+      const { retcode, roles } = await getRoles('xbgd', ck)
+      if (retcode !== 0) continue
+      for (const role of roles || []) {
+        accounts.push({ uid: String(role.game_uid), ltuid: String(ltuid), ck })
+      }
+    } catch (err) {
+      logger.warn(`[xhh][兑换码] 星布谷地角色查询失败: ${err.message}`)
+    }
+  }
+  return accounts
+}
+
 export class redeemCodes extends plugin {
   constructor() {
     super({
@@ -142,7 +164,7 @@ export class redeemCodes extends plugin {
     const cmd = parseCommand(e.msg)
     if (!cmd) return false
     const game = GAMES[cmd.game]
-    const prefix = ({ gs: '#', sr: '*', zzz: '%' })[cmd.game]
+    const prefix = ({ gs: '#', sr: '*', zzz: '%', xbgd: '&' })[cmd.game]
     const reply = msg => e.reply(msg, quoteEnabled())
     try {
       const key = this.subKey(e, cmd.game)
@@ -168,19 +190,23 @@ export class redeemCodes extends plugin {
           `${prefix}使用兑换码：兑换近期收录的码`,
           `${prefix}使用兑换码 兑换码：使用指定的码，多个码用空格分隔，最多 20 个`,
           `${prefix}自动兑换码开启 / ${prefix}自动兑换码关闭 / ${prefix}自动兑换码状态`,
-          `三游戏通用：#原神使用兑换码 / #星铁使用兑换码 / #绝区零使用兑换码`,
+          `四游戏通用：#原神使用兑换码 / #星铁使用兑换码 / #绝区零使用兑换码 / #星布谷地使用兑换码（星布谷地也可用 & 前缀）`,
         ].join('\n'))
         return true
       }
 
       const user = await this.userOf(e)
-      const accounts = user ? collectAccounts(user, cmd.game) : []
+      const accounts = user ? (cmd.game === 'xbgd' ? await collectXbgdAccounts(user) : collectAccounts(user, cmd.game)) : []
       if (!accounts.length) {
         await reply(`请先发送 #扫码登录 绑定${game.name}账号后再试`)
         return true
       }
 
       if (cmd.action === 'on') {
+        if (!game.official) {
+          await reply(`${game.name}目前没有官方前瞻码源，暂不支持自动兑换；可用 ${prefix}使用兑换码 码 手动兑换`)
+          return true
+        }
         const sub = {
           qq: String(e.user_id),
           bot: String(e.self_id || e.bot?.uin || ''),
@@ -234,7 +260,7 @@ export class redeemCodes extends plugin {
   async redeemNow(e, game, codes, reply) {
     const key = this.subKey(e, game)
     const user = await this.userOf(e)
-    const accounts = user ? collectAccounts(user, game) : []
+    const accounts = user ? (game === 'xbgd' ? await collectXbgdAccounts(user) : collectAccounts(user, game)) : []
     if (!accounts.length) {
       await reply(`请先发送 #扫码登录 绑定${GAMES[game].name}账号后再试`)
       return true
@@ -466,7 +492,7 @@ export class redeemCodes extends plugin {
           const codes = (await getAutoCodes(sub.game)).map(x => x.code)
           if (!codes.length) continue
           const user = await this.userOf(null, sub.qq)
-          const accounts = user ? collectAccounts(user, sub.game) : []
+          const accounts = user ? (sub.game === 'xbgd' ? await collectXbgdAccounts(user) : collectAccounts(user, sub.game)) : []
           // 解绑后不复活旧账号；订阅保留，重新绑定就能接着跑
           if (!accounts.length) continue
           const results = await this.exchange({

@@ -15,14 +15,14 @@ const read = name => fs.readFileSync(new URL(name, sourceRoot), 'utf8')
   .replace(/import\('https-proxy-agent'\)/g, 'Promise.resolve({ HttpsProxyAgent: globalThis.HttpsProxyAgent })')
   .replace(/import\('node:https'\)/g, 'Promise.resolve(globalThis.https)')
 const client = read('utils/redeemClient.js')
-const source = client + '\n' + read('apps/redeemCodes.js') + '\n({redeemCode,redeemCodes,requestJson})'
+const source = client + '\n' + read('apps/redeemCodes.js') + '\n({redeemCode,redeemCodes,requestJson,parseCommand})'
 const SUBS = 'xhh:ycdk:auto:subs', SEEN = 'xhh:ycdk:seen'
 const primary = 'hkrpg-api.mihoyo.com', fallback = 'public-operation-hkrpg.mihoyo.com'
 function harness(responses = [], options = {}) {
   let now = 100000, enabled = true
   const requests = [], waits = [], values = new Map(), hashes = new Map(), proxyCalls = [], authCalls = []
   const hash = key => { if (!hashes.has(key)) hashes.set(key, new Map()); return hashes.get(key) }
-  const game = options.game || 'sr', biz = { gs: 'hk4e_cn', sr: 'hkrpg_cn', zzz: 'nap_cn' }[game]
+  const game = options.game || 'sr', biz = { gs: 'hk4e_cn', sr: 'hkrpg_cn', zzz: 'nap_cn', xbgd: 'hyg_cn' }[game]
   const region = options.region || (game === 'sr' ? 'prod_gf_cn' : 'fixture_region')
   const stokenEntry = options.stokenEntry !== undefined ? options.stokenEntry : { stuid: '101', stoken: 'fixture-stoken', mid: 'fixture-mid' }
   const getSrAuthkey = options.getSrAuthkey || (async args => { authCalls.push(args); return { authkey: 'fixture-authkey', version: 'CNPRODWin4.8.0' } })
@@ -193,4 +193,33 @@ test('本机真实CONNECT黑洞按预算取消且回收连接', { timeout: 2500 
     await new Promise(resolve => setTimeout(resolve, 30)); assert.equal(sockets.size, 0, '代理连接未回收')
     assert.equal(closed, accepted, '全部已接入连接须关闭')
   } finally { for (const socket of sockets) socket.destroy(); await new Promise(resolve => server.close(resolve)) }
+})
+
+test('星布谷地：& 前缀与名字都能触发，网页兑换走 hyg-sdk', async () => {
+  const h = harness([], { game: 'xbgd' })
+  const c = h.api.parseCommand('&使用兑换码 ABC123')
+  assert.equal(c.game, 'xbgd'); assert.equal(c.action, 'redeem'); assert.deepEqual([...c.codes], ['ABC123'])
+  assert.equal(h.api.parseCommand('#星布谷地使用兑换码 ABC123').game, 'xbgd')
+  assert.equal(h.api.parseCommand('*使用兑换码 ABC123').game, 'sr')
+  const r = await h.direct('ABC123')
+  assert.equal(r.retcode, 0)
+  assert.equal(h.requests[0].url.host, 'hyg-sdk.mihoyo.com')
+  assert.equal(h.requests[0].url.pathname, '/common/apicdkey/api/webExchangeCdkey')
+  assert.equal(h.requests[0].url.searchParams.get('game_biz'), 'hyg_cn')
+})
+test('星布谷地账号在 mysUsers 没有 uid 时用 ck 现查角色', async () => {
+  const h = harness([], { game: 'xbgd' }); const replies = []
+  const user = { mysUsers: { '101': { uids: { gs: ['777'], sr: ['888'] }, ck: 'account_id=101;cookie_token=fixture;' } } }
+  const e = { msg: '&使用兑换码 ABC123', user_id: 'caller', self_id: 'bot', isGroup: false, user, reply: async m => replies.push(m) }
+  await new h.api.redeemCodes().handle(e)
+  assert.equal(h.requests.length, 1)
+  assert.ok(replies.some(m => /兑换结果/.test(m) && /100000001/.test(m)))
+})
+test('星布谷地没有官方前瞻码源，开启自动兑换会被提示', async () => {
+  const h = harness([], { game: 'xbgd' }); const replies = []
+  const user = { mysUsers: { '101': { uids: {}, ck: 'account_id=101;cookie_token=fixture;' } } }
+  const e = { msg: '&自动兑换码开启', user_id: 'caller', self_id: 'bot', isGroup: false, user, reply: async m => replies.push(m) }
+  await new h.api.redeemCodes().handle(e)
+  assert.match(replies[0] || '', /自动兑换/)
+  assert.equal(h.requests.length, 0)
 })
